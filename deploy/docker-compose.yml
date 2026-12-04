@@ -1,0 +1,59 @@
+# Lives on the server at /home/ubuntu/stakeforall/docker-compose.yml (copied there by the
+# deploy workflow). Its own compose project and network, separate from adplaylist.
+# The server has ~2 GB RAM shared with adplaylist, so every container has a hard memory cap
+# and no extra swap: if one misbehaves it is restarted instead of freezing the server.
+name: stakeforall
+
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: stakeforall-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=30", "-c", "work_mem=2MB", "-c", "maintenance_work_mem=32MB"]
+    volumes:
+      # Named volume: survives restarts and upgrades. Only `docker volume rm stakeforall_pgdata` deletes it.
+      - pgdata:/var/lib/postgresql/data
+    mem_limit: 200m
+    memswap_limit: 200m
+    # Loopback only (backups / psql over SSH); never on the internet.
+    ports:
+      - "127.0.0.1:5438:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    image: stakeforall-be:${API_TAG:-latest}
+    container_name: stakeforall-api
+    restart: unless-stopped
+    env_file: .env.api
+    environment:
+      DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}?schema=public
+      PORT: "4000"
+      NODE_ENV: production
+      TRUST_PROXY: "true"
+      NODE_OPTIONS: --max-old-space-size=160
+      MALLOC_ARENA_MAX: "2"
+    mem_limit: 256m
+    memswap_limit: 256m
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:4020:4000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  pgdata:
+    name: stakeforall_pgdata
