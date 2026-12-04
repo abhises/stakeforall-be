@@ -1,0 +1,252 @@
+import { ACTIVE_MONTH_HOURS, MILESTONE_LABELS, RULES, skillFamily } from "../config/rules.js";
+import type { Db } from "../db.js";
+import { round2, sharesOf, skillMultiplier, tenureMultiplier } from "../domain/points.js";
+import type { ActivityKind, Member, MemberSkill, Project } from "../generated/prisma/client.js";
+import { notFound } from "../middleware/errors.js";
+
+// ---------- lookups ----------
+
+export async function getMember(db: Db, id: string): Promise<Member> {
+  const member = await db.member.findUnique({ where: { id } });
+  if (!member) throw notFound(`Member ${id}`);
+  return member;
+}
+
+/** Projects are addressed by slug in URLs; ids also work. */
+export async function getProject(db: Db, slugOrId: string): Promise<Project> {
+  const project = await db.project.findFirst({ where: { OR: [{ slug: slugOrId }, { id: slugOrId }] } });
+  if (!project) throw notFound(`Startup ${slugOrId}`);
+  return project;
+}
+
+export function activeMembership(db: Db, projectId: string, memberId: string) {
+  return db.projectMembership.findFirst({ where: { projectId, memberId, leftAt: null } });
+}
+
+/** Startups a member currently works on (active membership, not stopped). */
+export function activeProjectsOf(db: Db, memberId: string) {
+  return db.project.findMany({
+    where: { stage: { not: "stopped" }, memberships: { some: { memberId, leftAt: null } } },
+    select: { id: true, slug: true, name: true, stage: true },
+    orderBy: { createdAt: "asc" },
+  });
+}
+
+export function logActivity(
+  db: Db,
+  data: { kind: ActivityKind; text: string; href?: string; linkLabel?: string; actorId?: string },
+) {
+  return db.activity.create({ data });
+}
+
+// ---------- points (approved ledger rows only) ----------
+
+type Sum = { memberId: string; _sum: { points: number | null } };
+const toMap = (rows: Sum[]) => new Map(rows.map((r) => [r.memberId, r._sum.points ?? 0]));
+
+export async function projectPoints(db: Db, projectId: string) {
+  const rows = await db.timeLog.groupBy({ by: ["memberId"], where: { projectId, status: "approved" }, _sum: { points: true } });
+  return toMap(rows);
+}
+
+/** Lifetime points across every startup. Sets the members' 30% share and voting weight. */
+export async function lifetimePoints(db: Db) {
+  const rows = await db.timeLog.groupBy({ by: ["memberId"], where: { status: "approved" }, _sum: { points: true } });
+  return toMap(rows);
+}
+
+export const totalOf = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
+
+/** Logged months with 5+ hours a week, per member. Only active months count toward tenure. */
+export async function loggedActiveMonths(db: Db, memberId?: string): Promise<Map<string, number>> {
+  const rows = await db.$queryRaw<{ memberId: string; months: number }[]>`
+    SELECT "memberId", COUNT(*)::int AS months
+    FROM (
+      SELECT "memberId", date_trunc('month', "date") AS month
+      FROM time_logs
+      WHERE status = 'approved'
+        AND (${memberId ?? null}::text IS NULL OR "memberId" = ${memberId ?? null}::text)
+      GROUP BY 1, 2
+      HAVING SUM(hours) >= ${ACTIVE_MONTH_HOURS}
+    ) m
+    GROUP BY 1`;
+  return new Map(rows.map((r) => [r.memberId, r.months]));
+}
+
+export async function activeMonthsOf(db: Db, member: Member) {
+  const logged = await loggedActiveMonths(db, member.id);
+  return member.baseActiveMonths + (logged.get(member.id) ?? 0);
+}
+
+// ---------- member views ----------
+
+export const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+
+type MemberWithSkills = Member & { skills: MemberSkill[] };
+
+/** Directory cards, built in bulk so a list costs a fixed number of queries. */
+export async function memberCards(db: Db, members: MemberWithSkills[]) {
+  const ids = members.map((m) => m.id);
+  const [lifetime, logged, memberships] = await Promise.all([
+    lifetimePoints(db),
+    loggedActiveMonths(db),
+    db.projectMembership.findMany({
+      where: { memberId: { in: ids }, leftAt: null, project: { stage: { not: "stopped" } } },
+      select: { memberId: true, isLead: true, project: { select: { slug: true, name: true, stage: true } } },
+    }),
+  ]);
+  const total = totalOf(lifetime);
+
+  return members.map((m) => {
+    const mine = memberships.filter((pm) => pm.memberId === m.id);
+    const leads = mine.filter((pm) => pm.isLead).map((pm) => pm.project.name);
+    const own = lifetime.get(m.id) ?? 0;
+    const activeMonths = m.baseActiveMonths + (logged.get(m.id) ?? 0);
+    const roleLabel =
+      m.role === "admin" ? "Admin" : m.role === "observer" ? "Observer" : leads.length ? "Project lead" : "Member";
+    return {
+      id: m.id,
+      name: m.name,
+      initials: initials(m.name),
+      headline: m.headline,
+      role: m.role,
+      roleLabel,
+      leadOn: leads,
+      languages: m.languages,
+      freeHours: m.freeHours,
+      skills: m.skills
+        .map((s) => ({ skill: s.skill, level: s.level, multiplier: skillMultiplier(s.level) }))
+        .sort((a, b) => b.multiplier - a.multiplier),
+      startups: mine.map((pm) => pm.project),
+      startupCount: mine.length,
+      maxStartups: RULES.maxActiveProjectsPerMember,
+      activeMonths,
+      tenureMultiplier: tenureMultiplier(activeMonths),
+      lifetimePoints: round2(own),
+      lifetimeShare: total > 0 ? own / total : 0,
+      joinedAt: m.joinedAt,
+      alumni: m.leftAt !== null,
+    };
+  });
+}
+
+/** The logged-in member, with what the shell needs (sidebar projects, admin badge). */
+export async function sessionView(db: Db, member: Member) {
+  const withSkills = await db.member.findUniqueOrThrow({ where: { id: member.id }, include: { skills: true } });
+  const [card] = await memberCards(db, [withSkills]);
+  const [projects, pendingApplications] = await Promise.all([
+    db.project.findMany({
+      where: { memberships: { some: { memberId: member.id, leftAt: null } }, stage: { not: "stopped" } },
+      select: { id: true, slug: true, name: true, stage: true },
+      orderBy: { createdAt: "asc" },
+    }),
+    member.role === "admin" ? db.application.count({ where: { status: "pending" } }) : Promise.resolve(0),
+  ]);
+  return { ...card!, email: member.email, myProjects: projects, pendingApplications };
+}
+
+// ---------- project views ----------
+
+function healthOf(input: { stage: Project["stage"]; hoursRatio: number; taskRatio: number }) {
+  const score = Math.round(
+    40 * Math.min(1, input.hoursRatio) + 30 * input.taskRatio + (input.stage === "vote" ? 0 : 30),
+  );
+  const label = score >= 75 ? "On track" : score >= 50 ? "Watch closely" : "Needs attention";
+  return { score, label };
+}
+
+export async function projectDetail(db: Db, project: Project, viewerId: string) {
+  const twoWeeksAgo = new Date(Date.now() - 14 * 864e5);
+  const [memberships, tasks, points, hours, recentHours, votes, lifetime, pending] = await Promise.all([
+    db.projectMembership.findMany({
+      where: { projectId: project.id, leftAt: null },
+      include: { member: { select: { name: true, skills: true } } },
+      orderBy: { joinedAt: "asc" },
+    }),
+    db.task.findMany({
+      where: { projectId: project.id },
+      include: { owner: { select: { id: true, name: true } } },
+      orderBy: [{ position: "asc" }, { createdAt: "asc" }],
+    }),
+    projectPoints(db, project.id),
+    db.timeLog.aggregate({ where: { projectId: project.id, status: "approved" }, _sum: { hours: true } }),
+    db.timeLog.groupBy({
+      by: ["memberId"],
+      where: { projectId: project.id, status: "approved", date: { gte: twoWeeksAgo } },
+      _sum: { hours: true },
+    }),
+    db.continuationVote.findMany({ where: { projectId: project.id } }),
+    lifetimePoints(db),
+    db.timeLog.findMany({
+      where: { projectId: project.id, status: "pending" },
+      include: { member: { select: { name: true } } },
+      orderBy: { createdAt: "asc" },
+    }),
+  ]);
+
+  const shares = new Map(sharesOf(points).map((r) => [r.memberId, r]));
+  const recentBy = new Map(recentHours.map((r) => [r.memberId, r._sum.hours ?? 0]));
+  const weeklyCommitment = memberships.reduce((a, pm) => a + pm.weeklyHours, 0);
+  const recentTotal = [...recentBy.values()].reduce((a, b) => a + b, 0);
+  const doneTasks = tasks.filter((t) => t.status === "done").length;
+  const viewer = memberships.find((pm) => pm.memberId === viewerId);
+  const weight = (id: string) => lifetime.get(id) ?? 0;
+
+  const team = memberships.map((pm) => {
+    const main = [...pm.member.skills].sort((a, b) => skillMultiplier(b.level) - skillMultiplier(a.level))[0];
+    return {
+      memberId: pm.memberId,
+      name: pm.member.name,
+      initials: initials(pm.member.name),
+      skill: main?.skill ?? "",
+      isLead: pm.isLead,
+      weeklyHours: pm.weeklyHours,
+      hoursLast14Days: round2(recentBy.get(pm.memberId) ?? 0),
+      points: shares.get(pm.memberId)?.points ?? 0,
+      share: shares.get(pm.memberId)?.share ?? 0,
+    };
+  });
+
+  return {
+    ...project,
+    milestoneLabel: MILESTONE_LABELS[project.milestoneType],
+    health: healthOf({
+      stage: project.stage,
+      hoursRatio: weeklyCommitment > 0 ? recentTotal / (weeklyCommitment * 2) : 0,
+      taskRatio: tasks.length ? doneTasks / tasks.length : 0,
+    }),
+    tasks: tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, owner: t.owner })),
+    tasksDone: doneTasks,
+    tasksLocked: project.stage === "vote",
+    hoursWorked: round2(hours._sum.hours ?? 0),
+    totalPoints: round2(totalOf(points)),
+    team,
+    teamWeeklyHours: weeklyCommitment,
+    skillFamilies: new Set(team.map((t) => skillFamily(t.skill))).size,
+    viewer: { onTeam: !!viewer, isLead: !!viewer?.isLead },
+    pendingLogs: viewer?.isLead
+      ? pending.map((l) => ({
+          id: l.id,
+          memberName: l.member.name,
+          date: l.date,
+          hours: l.hours,
+          note: l.note,
+          skill: l.skill,
+          points: l.points,
+        }))
+      : [],
+    continuationVote: {
+      votes: votes.length,
+      myVote: votes.find((v) => v.memberId === viewerId)?.continue ?? null,
+      continueWeight: round2(votes.filter((v) => v.continue).reduce((a, v) => a + weight(v.memberId), 0)),
+      stopWeight: round2(votes.filter((v) => !v.continue).reduce((a, v) => a + weight(v.memberId), 0)),
+      totalWeight: round2(totalOf(lifetime)),
+    },
+  };
+}

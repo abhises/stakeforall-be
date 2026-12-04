@@ -1,0 +1,251 @@
+import { Router } from "express";
+import { z } from "zod";
+import { me } from "../auth.js";
+import { MilestoneType, RULES, SKILL_NAMES, skillFamily } from "../config/rules.js";
+import { prisma } from "../db.js";
+import { requirePermission } from "../services/permissions.js";
+import type { Prisma } from "../generated/prisma/client.js";
+import { badRequest, conflict, HttpError, notFound } from "../middleware/errors.js";
+import { activeProjectsOf, initials, logActivity } from "../services/queries.js";
+import { serializable } from "./projects.js";
+
+export const pitchesRouter = Router();
+
+const include = {
+  pitchedBy: { select: { id: true, name: true } },
+  votes: { select: { memberId: true } },
+  interests: { include: { member: { select: { name: true } } }, orderBy: { createdAt: "asc" as const } },
+  _count: { select: { comments: true } },
+  project: { select: { slug: true } },
+} satisfies Prisma.PitchInclude;
+
+type PitchRow = Prisma.PitchGetPayload<{ include: typeof include }>;
+
+/** Ready once 5 people covering at least 2 different skills are interested. */
+function readiness(p: PitchRow) {
+  const families = new Set(p.interests.map((i) => skillFamily(i.skill)));
+  return {
+    interested: p.interests.length,
+    target: RULES.pitchInterestTarget,
+    skillFamilies: families.size,
+    ready: p.interests.length >= RULES.pitchInterestTarget && families.size >= RULES.minDistinctSkills,
+  };
+}
+
+function pitchView(p: PitchRow, viewerId: string, mySkills: string[]) {
+  const myFamilies = new Set(mySkills.map(skillFamily));
+  return {
+    id: p.id,
+    title: p.title,
+    summary: p.summary,
+    needs: p.needs.map((skill) => ({ skill, matchesYou: myFamilies.has(skillFamily(skill)) })),
+    pitchedBy: p.pitchedBy,
+    status: p.status,
+    projectSlug: p.project?.slug ?? null,
+    createdAt: p.createdAt,
+    votes: p.votes.length,
+    votedByYou: p.votes.some((v) => v.memberId === viewerId),
+    interested: p.interests.map((i) => ({ memberId: i.memberId, initials: initials(i.member.name), name: i.member.name, skill: i.skill })),
+    interestedByYou: p.interests.some((i) => i.memberId === viewerId),
+    comments: p._count.comments,
+    readiness: readiness(p),
+  };
+}
+
+async function mySkills(memberId: string) {
+  return (await prisma.memberSkill.findMany({ where: { memberId }, select: { skill: true } })).map((s) => s.skill);
+}
+
+const listSchema = z.object({
+  sort: z.enum(["votes", "new", "interest"]).default("votes"),
+  matched: z.enum(["true", "false"]).optional(),
+});
+
+pitchesRouter.get("/", async (req, res) => {
+  const q = listSchema.parse(req.query);
+  const viewer = me(req);
+  const [pitches, skills] = await Promise.all([
+    prisma.pitch.findMany({ where: { status: "open" }, include, orderBy: { createdAt: "desc" } }),
+    mySkills(viewer.id),
+  ]);
+  let views = pitches.map((p) => pitchView(p, viewer.id, skills));
+  // "Matched for you": pitches that need a skill you have.
+  if (q.matched === "true") views = views.filter((v) => v.needs.some((n) => n.matchesYou));
+  if (q.sort === "votes") views.sort((a, b) => b.votes - a.votes);
+  if (q.sort === "interest") views.sort((a, b) => b.interested.length - a.interested.length);
+  res.json(views);
+});
+
+pitchesRouter.get("/:id", async (req, res) => {
+  const viewer = me(req);
+  const pitch = await prisma.pitch.findUnique({ where: { id: req.params.id }, include });
+  if (!pitch) throw notFound("Pitch");
+  const comments = await prisma.pitchComment.findMany({
+    where: { pitchId: pitch.id },
+    include: { member: { select: { name: true } } },
+    orderBy: { createdAt: "asc" },
+  });
+  res.json({
+    ...pitchView(pitch, viewer.id, await mySkills(viewer.id)),
+    body: pitch.body,
+    canConvert: pitch.pitchedById === viewer.id || viewer.role === "admin",
+    comments: comments.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, author: c.member.name, initials: initials(c.member.name) })),
+  });
+});
+
+const pitchSchema = z.object({
+  title: z.string().trim().min(1).max(80),
+  summary: z.string().trim().min(1).max(200),
+  body: z.string().trim().max(5000).default(""),
+  needs: z.array(z.enum(SKILL_NAMES as [string, ...string[]])).min(1).max(6),
+  /** The skill the pitcher brings; they count as the first interested person. */
+  mySkill: z.string().min(1).max(60),
+});
+
+/** Anyone can pitch an idea, or bring an existing startup to the board. */
+pitchesRouter.post("/", async (req, res) => {
+  const body = pitchSchema.parse(req.body);
+  const viewer = me(req);
+  await requirePermission(prisma, viewer, "pitch_ideas");
+  const pitch = await prisma.pitch.create({
+    data: {
+      title: body.title,
+      summary: body.summary,
+      body: body.body,
+      needs: body.needs,
+      pitchedById: viewer.id,
+      interests: { create: { memberId: viewer.id, skill: body.mySkill } },
+    },
+  });
+  await logActivity(prisma, {
+    kind: "startup",
+    text: `${viewer.name} pitched ${pitch.title}.`,
+    href: `/pitches/${pitch.id}`,
+    linkLabel: "View",
+    actorId: viewer.id,
+  });
+  res.status(201).json({ id: pitch.id });
+});
+
+async function openPitch(id: string) {
+  const pitch = await prisma.pitch.findUnique({ where: { id } });
+  if (!pitch) throw notFound("Pitch");
+  if (pitch.status !== "open") throw conflict("This pitch is no longer open");
+  return pitch;
+}
+
+/** Upvote (toggle). */
+pitchesRouter.post("/:id/vote", async (req, res) => {
+  const viewer = me(req);
+  const pitch = await openPitch(req.params.id);
+  const key = { pitchId_memberId: { pitchId: pitch.id, memberId: viewer.id } };
+  const existing = await prisma.pitchVote.findUnique({ where: key });
+  if (existing) await prisma.pitchVote.delete({ where: key });
+  else await prisma.pitchVote.create({ data: { pitchId: pitch.id, memberId: viewer.id } });
+  res.json({ voted: !existing });
+});
+
+const interestSchema = z.object({ skill: z.string().min(1).max(60).optional() });
+
+/** "I'm interested" (toggle), with the skill you'd bring. */
+pitchesRouter.post("/:id/interest", async (req, res) => {
+  const body = interestSchema.parse(req.body ?? {});
+  const viewer = me(req);
+  const pitch = await openPitch(req.params.id);
+  const key = { pitchId_memberId: { pitchId: pitch.id, memberId: viewer.id } };
+  const existing = await prisma.pitchInterest.findUnique({ where: key });
+  if (existing) {
+    if (pitch.pitchedById === viewer.id) throw badRequest("The pitcher is always on the team");
+    await prisma.pitchInterest.delete({ where: key });
+    res.json({ interested: false });
+    return;
+  }
+  await requirePermission(prisma, viewer, "join_leave");
+  const skills = await mySkills(viewer.id);
+  const skill = body.skill ?? skills[0];
+  if (!skill || !skills.includes(skill)) throw badRequest("Pick one of your skills");
+  await prisma.pitchInterest.create({ data: { pitchId: pitch.id, memberId: viewer.id, skill } });
+
+  const after = await prisma.pitch.findUniqueOrThrow({ where: { id: pitch.id }, include });
+  const r = readiness(after);
+  if (r.ready && after.interests.length === RULES.pitchInterestTarget) {
+    await logActivity(prisma, {
+      kind: "startup",
+      text: `${pitch.title} reached ${r.target} interested people on the pitch board.`,
+      href: `/pitches/${pitch.id}`,
+      linkLabel: "View",
+    });
+  }
+  res.json({ interested: true });
+});
+
+const commentSchema = z.object({ body: z.string().trim().min(1).max(2000) });
+
+pitchesRouter.post("/:id/comments", async (req, res) => {
+  const { body } = commentSchema.parse(req.body);
+  const pitch = await prisma.pitch.findUnique({ where: { id: req.params.id } });
+  if (!pitch) throw notFound("Pitch");
+  await prisma.pitchComment.create({ data: { pitchId: pitch.id, memberId: me(req).id, body } });
+  res.status(201).json({ ok: true });
+});
+
+const convertSchema = z.object({
+  slug: z.string().trim().regex(/^[a-z0-9-]{2,40}$/, "Use 2–40 lowercase letters, numbers and dashes"),
+  milestoneType: z.enum(MilestoneType),
+  milestoneTitle: z.string().trim().min(1).max(200),
+});
+
+/**
+ * Turn a ready pitch into a startup: the interested people become the team,
+ * the pitcher leads, and the first 8-week sprint starts.
+ */
+pitchesRouter.post("/:id/convert", async (req, res) => {
+  const body = convertSchema.parse(req.body);
+  const viewer = me(req);
+  const project = await serializable(async (tx) => {
+    const pitch = await tx.pitch.findUnique({ where: { id: req.params.id }, include });
+    if (!pitch) throw notFound("Pitch");
+    if (pitch.status !== "open") throw conflict("This pitch is no longer open");
+    if (pitch.pitchedById !== viewer.id && viewer.role !== "admin") {
+      throw new HttpError(403, "Only the person who pitched it can start it");
+    }
+    const r = readiness(pitch);
+    if (!r.ready) {
+      throw conflict(`Needs ${r.target} interested people covering ${RULES.minDistinctSkills}+ skills (now ${r.interested}, ${r.skillFamilies} skills)`);
+    }
+    if (await tx.project.findUnique({ where: { slug: body.slug } })) throw conflict("That web address is taken");
+
+    // People already on 4 startups can't be added; take the first 8 who can.
+    const team: typeof pitch.interests = [];
+    for (const i of pitch.interests) {
+      if (team.length >= RULES.maxTeamSize) break;
+      if ((await activeProjectsOf(tx, i.memberId)).length < RULES.maxActiveProjectsPerMember) team.push(i);
+    }
+    if (team.length < RULES.minTeamSize) throw conflict("Too many interested people are already on 4 startups");
+
+    const created = await tx.project.create({
+      data: {
+        slug: body.slug,
+        name: pitch.title,
+        tagline: pitch.summary,
+        milestoneType: body.milestoneType,
+        milestoneTitle: body.milestoneTitle,
+        milestoneDeadline: new Date(Date.now() + RULES.sprintWeeks * 7 * 864e5),
+        chatChannel: `#${body.slug}`,
+        memberships: {
+          create: team.map((i) => ({ memberId: i.memberId, isLead: i.memberId === pitch.pitchedById })),
+        },
+      },
+    });
+    await tx.pitch.update({ where: { id: pitch.id }, data: { status: "converted", projectId: created.id } });
+    await logActivity(tx, {
+      kind: "startup",
+      text: `${pitch.title} became a startup. Sprint 1: ${body.milestoneTitle}.`,
+      href: `/projects/${created.slug}`,
+      linkLabel: "Open",
+      actorId: viewer.id,
+    });
+    return created;
+  });
+  res.status(201).json({ slug: project.slug });
+});

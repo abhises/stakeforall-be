@@ -1,0 +1,749 @@
+// StakeForAll data model. Rules (multipliers, splits, limits) live in src/config/rules.ts.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------- enums ----------
+
+enum SkillLevel {
+  starter
+  skilled
+  senior
+  expert
+}
+
+enum MemberRole {
+  admin
+  member
+  observer
+}
+
+/// pitch → sprint → continuing → company, with vote/stopped when a milestone is missed.
+enum ProjectStage {
+  sprint
+  vote
+  continuing
+  company
+  stopped
+}
+
+enum MilestoneType {
+  signups
+  first_paying_customer
+  working_prototype
+}
+
+enum TaskStatus {
+  todo
+  done
+  missed
+}
+
+enum LogKind {
+  hours
+  help
+  review
+  prior_work
+}
+
+enum LogStatus {
+  pending
+  approved
+  rejected
+}
+
+enum ExpenseStatus {
+  waiting
+  approved
+  paid
+  rejected
+}
+
+enum PitchStatus {
+  open
+  converted
+  closed
+}
+
+enum HelpStatus {
+  open
+  helping
+  done
+}
+
+enum ApplicationStatus {
+  pending
+  approved
+  declined
+}
+
+enum ApplicationKind {
+  member
+  startup
+}
+
+enum ActivityKind {
+  milestone
+  member
+  vote
+  startup
+}
+
+// ---------- members and auth ----------
+
+model Member {
+  id               String     @id @default(cuid())
+  name             String
+  email            String     @unique
+  passwordHash     String
+  role             MemberRole @default(member)
+  headline         String     @default("")
+  languages        String[]
+  /// Hours a week the member has free for new work.
+  freeHours        Int        @default(5)
+  /// Active months carried in from before the time log. Tenure = this + logged months with 5+ h a week.
+  baseActiveMonths Int        @default(0)
+  joinedAt         DateTime   @default(now())
+  leftAt           DateTime?
+  /// Suspended members can't log in. Their points stay.
+  suspended        Boolean    @default(false)
+  /// For partner impact reports (anonymised): unemployed when joining, and when they found paid work.
+  unemployedAtJoin Boolean    @default(false)
+  foundWorkAt      DateTime?
+  /// Observers from partner programmes: email the monthly impact report.
+  monthlyReport    Boolean    @default(false)
+
+  skills            MemberSkill[]
+  sessions          Session[]
+  memberships       ProjectMembership[]
+  timeLogs          TimeLog[]           @relation("LogMember")
+  approvals         TimeLog[]           @relation("LogApprover")
+  tasks             Task[]
+  expenses          Expense[]           @relation("ExpenseMember")
+  expenseDecisions  Expense[]           @relation("ExpenseDecider")
+  reviewsReceived   PeerReview[]        @relation("Reviewee")
+  reviewsGiven      PeerReview[]        @relation("Reviewer")
+  pitches           Pitch[]
+  pitchVotes        PitchVote[]
+  pitchInterests    PitchInterest[]
+  pitchComments     PitchComment[]
+  proposals         Proposal[]
+  proposalVotes     ProposalVote[]
+  continuationVotes ContinuationVote[]
+  helpAsked         HelpRequest[]       @relation("HelpAsker")
+  helpGiven         HelpRequest[]       @relation("HelpHelper")
+  kudosGiven        Kudos[]             @relation("KudosFrom")
+  kudosReceived     Kudos[]             @relation("KudosTo")
+  kudosPlusOnes     KudosPlusOne[]
+  activities        Activity[]
+  milestoneProofs   MilestoneProof[]
+  roadmapItems      RoadmapItem[]
+  experiments       Experiment[]
+  eventsHosted      Event[]
+  rsvps             EventRsvp[]
+  offers            MarketplaceOffer[]
+  offerRequests     OfferRequest[]
+  toolSeats         ToolSeat[]
+  signatures        DocumentSignature[]
+
+  @@map("members")
+}
+
+/// A member's skill and the level peers set for it. The level gives the skill multiplier for hours logged with it.
+model MemberSkill {
+  memberId String
+  member   Member     @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  skill    String
+  level    SkillLevel @default(starter)
+
+  @@id([memberId, skill])
+  @@map("member_skills")
+}
+
+model Session {
+  /// SHA-256 of the session token; the token itself only lives in the cookie.
+  id        String   @id
+  memberId  String
+  member    Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([memberId])
+  @@map("sessions")
+}
+
+/// "Join Stakeforall" form on the public site. An admin approves it into a member.
+model Application {
+  id           String            @id @default(cuid())
+  kind         ApplicationKind
+  name         String
+  email        String
+  skills       String[]
+  hoursPerWeek String
+  idea         String            @default("")
+  status       ApplicationStatus @default(pending)
+  createdAt    DateTime          @default(now())
+
+  @@map("applications")
+}
+
+// ---------- startups ----------
+
+model Project {
+  id                   String        @id @default(cuid())
+  slug                 String        @unique
+  name                 String
+  tagline              String
+  stage                ProjectStage  @default(sprint)
+  sprintNumber         Int           @default(1)
+  milestoneType        MilestoneType
+  milestoneTitle       String
+  milestoneDeadline    DateTime
+  voteClosesAt         DateTime?
+  /// An existing startup handed over to StakeForAll.
+  broughtIn            Boolean       @default(false)
+  chatChannel          String        @default("")
+  /// Shared budget in euro cents. Unlocks when the first milestone is hit.
+  budgetCents          Int           @default(0)
+  lastMonthProfitCents Int           @default(0)
+  createdAt            DateTime      @default(now())
+  /// Public page: longer story, the milestone after the current one, and whether the page is published.
+  description          String        @default("")
+  nextMilestone        String        @default("")
+  isPublic             Boolean       @default(true)
+  /// SHA-256 of the investor room access code; no room when null.
+  investorCodeHash     String?
+
+  memberships       ProjectMembership[]
+  tasks             Task[]
+  timeLogs          TimeLog[]
+  expenses          Expense[]
+  continuationVotes ContinuationVote[]
+  helpRequests      HelpRequest[]
+  pitch             Pitch?
+  proofs            MilestoneProof[]
+  roadmap           RoadmapItem[]
+  experiments       Experiment[]
+  feedback          Feedback[]
+  openRoles         OpenRole[]
+  offers            MarketplaceOffer[]
+  documents         Document[]
+
+  @@index([stage])
+  @@map("projects")
+}
+
+/// Who is on which startup. leftAt = null means active.
+model ProjectMembership {
+  id          String    @id @default(cuid())
+  projectId   String
+  project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  memberId    String
+  member      Member    @relation(fields: [memberId], references: [id])
+  isLead      Boolean   @default(false)
+  /// Committed hours a week on this startup (minimum 5).
+  weeklyHours Int       @default(5)
+  joinedAt    DateTime  @default(now())
+  leftAt      DateTime?
+
+  @@index([projectId, leftAt])
+  @@index([memberId, leftAt])
+  @@map("project_memberships")
+}
+
+/// Milestone tasks for the current sprint.
+model Task {
+  id        String     @id @default(cuid())
+  projectId String
+  project   Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title     String
+  ownerId   String?
+  owner     Member?    @relation(fields: [ownerId], references: [id])
+  status    TaskStatus @default(todo)
+  position  Int        @default(0)
+  createdAt DateTime   @default(now())
+
+  @@index([projectId])
+  @@map("tasks")
+}
+
+/// The points ledger. Multipliers are snapshotted when logged; only approved rows count.
+model TimeLog {
+  id               String    @id @default(cuid())
+  projectId        String
+  project          Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  memberId         String
+  member           Member    @relation("LogMember", fields: [memberId], references: [id])
+  kind             LogKind   @default(hours)
+  skill            String
+  date             DateTime  @db.Date
+  hours            Float
+  note             String
+  skillMultiplier  Float
+  tenureMultiplier Float
+  points           Float
+  status           LogStatus @default(pending)
+  approvedById     String?
+  approvedBy       Member?   @relation("LogApprover", fields: [approvedById], references: [id])
+  createdAt        DateTime  @default(now())
+
+  @@index([projectId, status])
+  @@index([memberId, date])
+  @@map("time_logs")
+}
+
+model Expense {
+  id          String        @id @default(cuid())
+  projectId   String
+  project     Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  memberId    String
+  member      Member        @relation("ExpenseMember", fields: [memberId], references: [id])
+  title       String
+  receiptName String
+  amountCents Int
+  status      ExpenseStatus @default(waiting)
+  decidedById String?
+  decidedBy   Member?       @relation("ExpenseDecider", fields: [decidedById], references: [id])
+  date        DateTime      @db.Date
+  createdAt   DateTime      @default(now())
+
+  @@index([memberId])
+  @@index([projectId])
+  @@map("expenses")
+}
+
+model PeerReview {
+  id         String     @id @default(cuid())
+  memberId   String
+  member     Member     @relation("Reviewee", fields: [memberId], references: [id])
+  reviewerId String
+  reviewer   Member     @relation("Reviewer", fields: [reviewerId], references: [id])
+  skill      String
+  level      SkillLevel
+  createdAt  DateTime   @default(now())
+
+  @@index([memberId, skill])
+  @@map("peer_reviews")
+}
+
+/// Missed the milestone? All members vote on whether the project continues.
+model ContinuationVote {
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  memberId  String
+  member    Member   @relation(fields: [memberId], references: [id])
+  continue  Boolean
+  createdAt DateTime @default(now())
+
+  @@id([projectId, memberId])
+  @@map("continuation_votes")
+}
+
+// ---------- pitch board ----------
+
+model Pitch {
+  id          String      @id @default(cuid())
+  title       String
+  summary     String
+  body        String      @default("")
+  needs       String[]
+  pitchedById String
+  pitchedBy   Member      @relation(fields: [pitchedById], references: [id])
+  status      PitchStatus @default(open)
+  /// Set once the pitch became a startup.
+  projectId   String?     @unique
+  project     Project?    @relation(fields: [projectId], references: [id])
+  createdAt   DateTime    @default(now())
+
+  votes     PitchVote[]
+  interests PitchInterest[]
+  comments  PitchComment[]
+
+  @@map("pitches")
+}
+
+model PitchVote {
+  pitchId   String
+  pitch     Pitch    @relation(fields: [pitchId], references: [id], onDelete: Cascade)
+  memberId  String
+  member    Member   @relation(fields: [memberId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@id([pitchId, memberId])
+  @@map("pitch_votes")
+}
+
+model PitchInterest {
+  pitchId   String
+  pitch     Pitch    @relation(fields: [pitchId], references: [id], onDelete: Cascade)
+  memberId  String
+  member    Member   @relation(fields: [memberId], references: [id])
+  /// The skill the member would bring.
+  skill     String
+  createdAt DateTime @default(now())
+
+  @@id([pitchId, memberId])
+  @@map("pitch_interests")
+}
+
+model PitchComment {
+  id        String   @id @default(cuid())
+  pitchId   String
+  pitch     Pitch    @relation(fields: [pitchId], references: [id], onDelete: Cascade)
+  memberId  String
+  member    Member   @relation(fields: [memberId], references: [id])
+  body      String
+  createdAt DateTime @default(now())
+
+  @@index([pitchId])
+  @@map("pitch_comments")
+}
+
+// ---------- community ----------
+
+/// A change to how the cooperative works. For/against, weighted by lifetime points.
+model Proposal {
+  id          String         @id @default(cuid())
+  title       String
+  body        String
+  createdById String
+  createdBy   Member         @relation(fields: [createdById], references: [id])
+  closesAt    DateTime
+  createdAt   DateTime       @default(now())
+  votes       ProposalVote[]
+
+  @@map("proposals")
+}
+
+model ProposalVote {
+  proposalId String
+  proposal   Proposal @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  memberId   String
+  member     Member   @relation(fields: [memberId], references: [id])
+  inFavour   Boolean
+  createdAt  DateTime @default(now())
+
+  @@id([proposalId, memberId])
+  @@map("proposal_votes")
+}
+
+/// Small jobs from any startup. Hours count toward the helper's points.
+model HelpRequest {
+  id        String     @id @default(cuid())
+  projectId String
+  project   Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  skill     String
+  title     String
+  hours     Float
+  askedById String
+  askedBy   Member     @relation("HelpAsker", fields: [askedById], references: [id])
+  helperId  String?
+  helper    Member?    @relation("HelpHelper", fields: [helperId], references: [id])
+  status    HelpStatus @default(open)
+  createdAt DateTime   @default(now())
+
+  @@map("help_requests")
+}
+
+model Kudos {
+  id        String         @id @default(cuid())
+  fromId    String
+  from      Member         @relation("KudosFrom", fields: [fromId], references: [id])
+  toId      String
+  to        Member         @relation("KudosTo", fields: [toId], references: [id])
+  message   String
+  tag       String
+  createdAt DateTime       @default(now())
+  plusOnes  KudosPlusOne[]
+
+  @@map("kudos")
+}
+
+model KudosPlusOne {
+  kudosId  String
+  kudos    Kudos  @relation(fields: [kudosId], references: [id], onDelete: Cascade)
+  memberId String
+  member   Member @relation(fields: [memberId], references: [id])
+
+  @@id([kudosId, memberId])
+  @@map("kudos_plus_ones")
+}
+
+/// The community activity feed.
+model Activity {
+  id        String       @id @default(cuid())
+  kind      ActivityKind
+  text      String
+  /// In-app link, e.g. /projects/tidewell.
+  href      String?
+  linkLabel String?
+  actorId   String?
+  actor     Member?      @relation(fields: [actorId], references: [id])
+  createdAt DateTime     @default(now())
+
+  @@index([createdAt])
+  @@map("activities")
+}
+
+// ---------- Milestone proofs (admins confirm) ----------
+
+enum ProofStatus {
+  waiting
+  confirmed
+  sent_back
+}
+
+model MilestoneProof {
+  id           String      @id @default(cuid())
+  projectId    String
+  project      Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sprintNumber Int
+  milestone    String
+  /// "Link to live product", "Screenshot", "Signup export"…
+  kind         String
+  url          String      @default("")
+  note         String      @default("")
+  sentById     String
+  sentBy       Member      @relation(fields: [sentById], references: [id])
+  status       ProofStatus @default(waiting)
+  adminNote    String      @default("")
+  createdAt    DateTime    @default(now())
+  decidedAt    DateTime?
+
+  @@index([status])
+  @@map("milestone_proofs")
+}
+
+// ---------- Startup workspace ----------
+
+enum RoadmapColumn {
+  now
+  next
+  later
+}
+
+model RoadmapItem {
+  id        String        @id @default(cuid())
+  projectId String
+  project   Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title     String
+  column    RoadmapColumn @default(next)
+  ownerId   String?
+  owner     Member?       @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  isPublic  Boolean       @default(false)
+  position  Int           @default(0)
+  createdAt DateTime      @default(now())
+
+  @@map("roadmap_items")
+}
+
+enum ExperimentStatus {
+  running
+  worked
+  failed
+}
+
+model Experiment {
+  id        String           @id @default(cuid())
+  projectId String
+  project   Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title     String
+  belief    String
+  test      String
+  success   String
+  status    ExperimentStatus @default(running)
+  learned   String           @default("")
+  ownerId   String
+  owner     Member           @relation(fields: [ownerId], references: [id])
+  createdAt DateTime         @default(now())
+  endedAt   DateTime?
+
+  @@map("experiments")
+}
+
+enum FeedbackStatus {
+  new
+  task_created
+  archived
+}
+
+model Feedback {
+  id        String         @id @default(cuid())
+  projectId String
+  project   Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  quote     String
+  source    String         @default("Customer")
+  channel   String         @default("Email")
+  tag       String         @default("")
+  status    FeedbackStatus @default(new)
+  createdAt DateTime       @default(now())
+
+  @@map("feedback")
+}
+
+model OpenRole {
+  id           String  @id @default(cuid())
+  projectId    String
+  project      Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title        String
+  detail       String
+  hoursPerWeek String
+
+  @@map("open_roles")
+}
+
+// ---------- Events ----------
+
+enum EventKind {
+  online
+  workshop
+  meetup
+  demo_day
+}
+
+model Event {
+  id          String      @id @default(cuid())
+  title       String
+  kind        EventKind
+  description String
+  location    String
+  startsAt    DateTime
+  endsAt      DateTime
+  hostId      String
+  host        Member      @relation(fields: [hostId], references: [id])
+  linkHref    String?
+  linkLabel   String?
+  rsvps       EventRsvp[]
+  createdAt   DateTime    @default(now())
+
+  @@index([startsAt])
+  @@map("events")
+}
+
+model EventRsvp {
+  eventId  String
+  event    Event   @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  memberId String
+  member   Member  @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  /// Remind on Discord before it starts.
+  remind   Boolean @default(false)
+  going    Boolean @default(true)
+
+  @@id([eventId, memberId])
+  @@map("event_rsvps")
+}
+
+// ---------- Marketplace, tools, documents ----------
+
+model MarketplaceOffer {
+  id          String         @id @default(cuid())
+  projectId   String
+  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title       String
+  description String
+  /// Price for members, e.g. "Free for members" or "50% off: €450".
+  price       String
+  offeredById String
+  offeredBy   Member         @relation(fields: [offeredById], references: [id])
+  requests    OfferRequest[]
+  createdAt   DateTime       @default(now())
+
+  @@map("marketplace_offers")
+}
+
+model OfferRequest {
+  offerId   String
+  offer     MarketplaceOffer @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  memberId  String
+  member    Member           @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  note      String           @default("")
+  createdAt DateTime         @default(now())
+
+  @@id([offerId, memberId])
+  @@map("offer_requests")
+}
+
+enum ToolCategory {
+  design
+  build
+  grow
+  run
+}
+
+enum SeatStatus {
+  requested
+  granted
+}
+
+model Tool {
+  id          String       @id @default(cuid())
+  name        String       @unique
+  category    ToolCategory
+  description String
+  plan        String
+  /// Everyone has access (e.g. team plans for all members).
+  openToAll   Boolean      @default(false)
+  seats       ToolSeat[]
+
+  @@map("tools")
+}
+
+model ToolSeat {
+  toolId    String
+  tool      Tool       @relation(fields: [toolId], references: [id], onDelete: Cascade)
+  memberId  String
+  member    Member     @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  status    SeatStatus @default(requested)
+  createdAt DateTime   @default(now())
+
+  @@id([toolId, memberId])
+  @@map("tool_seats")
+}
+
+model Document {
+  id                String              @id @default(cuid())
+  title             String
+  subtitle          String
+  /// Null for platform-wide documents.
+  projectId         String?
+  project           Project?            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  requiresSignature Boolean             @default(true)
+  /// Only team members sign startup documents; shown in the investor room when true.
+  forInvestors      Boolean             @default(false)
+  body              String
+  signatures        DocumentSignature[]
+  createdAt         DateTime            @default(now())
+
+  @@map("documents")
+}
+
+model DocumentSignature {
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  memberId   String
+  member     Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  signedAt   DateTime @default(now())
+
+  @@id([documentId, memberId])
+  @@map("document_signatures")
+}
+
+// ---------- Roles & permissions ----------
+
+/// What each role may do. Admins always may. role: lead | member | observer.
+model RolePermission {
+  role       String
+  permission String
+  allowed    Boolean
+
+  @@id([role, permission])
+  @@map("role_permissions")
+}

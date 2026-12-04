@@ -1,0 +1,24 @@
+name: stakeforall
+
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: stakeforall-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: stakeforall
+      POSTGRES_PASSWORD: stakeforall
+      POSTGRES_DB: stakeforall
+    ports:
+      # 5432–5436 are already used on this machine; change the left side if 5437 is taken too.
+      - "${DB_PORT:-5437}:5432"
+    volumes:
+      - stakeforall-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stakeforall -d stakeforall"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  stakeforall-pgdata:

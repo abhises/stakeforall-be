@@ -1,0 +1,71 @@
+import { Router } from "express";
+import rateLimit from "express-rate-limit";
+import { z } from "zod";
+import { OWNERSHIP, RULES, SKILL_LEVELS, SKILL_NAMES, TENURE_BANDS } from "../config/rules.js";
+import { prisma } from "../db.js";
+import { splitProfit } from "../domain/points.js";
+import { logActivity } from "../services/queries.js";
+
+/** Endpoints for the public website: no login needed. */
+export const publicRouter = Router();
+
+publicRouter.get("/rules", (_req, res) => {
+  res.json({ skillLevels: SKILL_LEVELS, tenureBands: TENURE_BANDS, skills: SKILL_NAMES, ownership: OWNERSHIP, rules: RULES });
+});
+
+/** "Platform this sprint" numbers on the login page. */
+publicRouter.get("/stats", async (_req, res) => {
+  const [startups, inSprint, companies, members] = await Promise.all([
+    prisma.project.count({ where: { stage: { not: "stopped" } } }),
+    prisma.project.count({ where: { stage: "sprint" } }),
+    prisma.project.count({ where: { stage: "company" } }),
+    prisma.member.count({ where: { leftAt: null } }),
+  ]);
+  res.json({ startups, inSprint, companies, members });
+});
+
+const profitSchema = z.object({
+  revenue: z.coerce.number().min(0).max(1e9),
+  costs: z.coerce.number().min(0).max(1e9).default(0),
+});
+
+/** The landing page's profit calculator. */
+publicRouter.get("/profit", (req, res) => {
+  const { revenue, costs } = profitSchema.parse(req.query);
+  res.json({ revenue, costs, ...splitProfit(revenue - costs) });
+});
+
+const applyLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, standardHeaders: "draft-8", legacyHeaders: false });
+
+const applicationSchema = z.object({
+  kind: z.enum(["member", "startup"]),
+  name: z.string().trim().min(1).max(80),
+  email: z.email().max(200),
+  skills: z.array(z.enum(SKILL_NAMES as [string, ...string[]])).max(12).default([]),
+  hoursPerWeek: z.enum(["5–10 hours", "10–20 hours", "20–30 hours", "Full-time"]),
+  idea: z.string().trim().max(2000).default(""),
+});
+
+/** "Join Stakeforall": stored as an application an admin reviews. */
+publicRouter.post("/applications", applyLimiter, async (req, res) => {
+  const body = applicationSchema.parse(req.body);
+  if (body.kind === "member" && body.skills.length === 0) {
+    res.status(400).json({ error: "Pick at least one skill" });
+    return;
+  }
+  if (body.kind === "startup" && !body.idea) {
+    res.status(400).json({ error: "Tell us about your startup" });
+    return;
+  }
+  const application = await prisma.application.create({ data: { ...body, email: body.email.toLowerCase() } });
+  await logActivity(prisma, {
+    kind: "member",
+    text:
+      body.kind === "startup"
+        ? `${body.name} applied to bring their startup to Stakeforall.`
+        : `${body.name} applied to join${body.skills[0] ? ` as ${body.skills[0].toLowerCase()}` : ""}.`,
+    href: "/admin/applications",
+    linkLabel: "Review",
+  });
+  res.status(201).json({ id: application.id, status: application.status });
+});
