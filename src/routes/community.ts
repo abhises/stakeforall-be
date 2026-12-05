@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { notify } from "../services/notifications.js";
 import { z } from "zod";
+import { page, pageOf, pageParams, skipTake } from "../services/paging.js";
 import { me } from "../auth.js";
 import { SKILL_NAMES, skillFamily } from "../config/rules.js";
 import { prisma } from "../db.js";
@@ -27,31 +28,37 @@ const activitySchema = z.object({ kind: z.enum(["milestone", "member", "vote", "
 
 communityRouter.get("/activity", async (req, res) => {
   const { kind } = activitySchema.parse(req.query);
-  const rows = await prisma.activity.findMany({
-    where: kind ? { kind } : {},
-    include: { actor: { select: { name: true } } },
-    orderBy: { createdAt: "desc" },
-    take: 50,
-  });
-  res.json(rows.map((a) => ({ ...a, actorInitials: a.actor ? initials(a.actor.name) : null })));
+  const pg = pageParams(req.query);
+  const where = kind ? { kind } : {};
+  const [rows, total] = await Promise.all([
+    prisma.activity.findMany({
+      where,
+      include: { actor: { select: { name: true } } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...skipTake(pg),
+    }),
+    prisma.activity.count({ where }),
+  ]);
+  res.json(page(rows.map((a) => ({ ...a, actorInitials: a.actor ? initials(a.actor.name) : null })), total, pg));
 });
 
 // ---------- proposals ----------
 
 communityRouter.get("/proposals", async (req, res) => {
   const viewer = me(req);
-  const [proposals, lifetime] = await Promise.all([
+  const pg = pageParams(req.query);
+  const [proposals, total, lifetime] = await Promise.all([
     prisma.proposal.findMany({
       include: { votes: true, createdBy: { select: { name: true } } },
-      orderBy: [{ closesAt: "desc" }],
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...skipTake(pg),
     }),
+    prisma.proposal.count(),
     lifetimePoints(prisma),
   ]);
   const all = totalOf(lifetime);
   const weight = (id: string) => lifetime.get(id) ?? 0;
-  res.json({
-    yourWeight: all > 0 ? weight(viewer.id) / all : 0,
-    proposals: proposals.map(({ votes, createdBy, ...p }) => {
+  const items = proposals.map(({ votes, createdBy, ...p }) => {
       const forW = votes.filter((v) => v.inFavour).reduce((a, v) => a + weight(v.memberId), 0);
       const againstW = votes.filter((v) => !v.inFavour).reduce((a, v) => a + weight(v.memberId), 0);
       const voted = forW + againstW;
@@ -67,8 +74,8 @@ communityRouter.get("/proposals", async (req, res) => {
         turnout: all > 0 ? voted / all : 0,
         yourVote: votes.find((v) => v.memberId === viewer.id)?.inFavour ?? null,
       };
-    }),
-  });
+    });
+  res.json({ ...page(items, total, pg), yourWeight: all > 0 ? weight(viewer.id) / all : 0 });
 });
 
 const proposalSchema = z.object({
@@ -114,6 +121,7 @@ const helpListSchema = z.object({ matches: z.enum(["true", "false"]).optional() 
 communityRouter.get("/help", async (req, res) => {
   const viewer = me(req);
   const q = helpListSchema.parse(req.query);
+  const pg = pageParams(req.query);
   const [rows, skills, activeMonths] = await Promise.all([
     prisma.helpRequest.findMany({
       where: { status: { in: ["open", "helping"] } },
@@ -122,7 +130,7 @@ communityRouter.get("/help", async (req, res) => {
         askedBy: { select: { id: true, name: true } },
         helper: { select: { id: true, name: true } },
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     }),
     prisma.memberSkill.findMany({ where: { memberId: viewer.id } }),
     activeMonthsOf(prisma, viewer),
@@ -139,7 +147,8 @@ communityRouter.get("/help", async (req, res) => {
       helpingYou: h.helperId === viewer.id,
     };
   });
-  res.json(q.matches === "true" ? views.filter((v) => v.matchesYou) : views);
+  // "Matches my skills" depends on skill families, so that filter (and the page) is cut in memory.
+  res.json(pageOf(q.matches === "true" ? views.filter((v) => v.matchesYou) : views, pg));
 });
 
 const helpSchema = z.object({
@@ -239,15 +248,17 @@ export const KUDOS_TAGS = ["Team player", "Taught me something", "Great work", "
 
 communityRouter.get("/kudos", async (req, res) => {
   const viewer = me(req);
-  const rows = await prisma.kudos.findMany({
-    include: { from: { select: { id: true, name: true } }, to: { select: { id: true, name: true } }, plusOnes: true },
-    orderBy: { createdAt: "desc" },
-    take: 60,
-  });
-  res.json({
-    tags: KUDOS_TAGS,
-    kudos: rows.map(({ plusOnes, ...k }) => ({ ...k, plusOnes: plusOnes.length, plusOnedByYou: plusOnes.some((p) => p.memberId === viewer.id) })),
-  });
+  const pg = pageParams(req.query);
+  const [rows, total] = await Promise.all([
+    prisma.kudos.findMany({
+      include: { from: { select: { id: true, name: true } }, to: { select: { id: true, name: true } }, plusOnes: true },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...skipTake(pg),
+    }),
+    prisma.kudos.count(),
+  ]);
+  const items = rows.map(({ plusOnes, ...k }) => ({ ...k, plusOnes: plusOnes.length, plusOnedByYou: plusOnes.some((p) => p.memberId === viewer.id) }));
+  res.json({ ...page(items, total, pg), tags: KUDOS_TAGS });
 });
 
 const kudosSchema = z.object({

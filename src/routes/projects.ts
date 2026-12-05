@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { page, pageOf, pageParams, skipTake } from "../services/paging.js";
 import { me } from "../auth.js";
 import { ProjectStage, RULES, STAGE_TRANSITIONS } from "../config/rules.js";
 import { prisma, type Db } from "../db.js";
@@ -51,13 +52,20 @@ async function requireTeam(db: Db, project: Project, member: Member) {
 }
 
 /** All startups, for the "Show all projects" list. */
+/** All startups, newest first, one page at a time. */
 projectsRouter.get("/", async (req, res) => {
-  const projects = await prisma.project.findMany({
-    orderBy: { createdAt: "asc" },
-    include: { memberships: { where: { leftAt: null }, select: { memberId: true } } },
-  });
+  const pg = pageParams(req.query);
+  const [projects, total] = await Promise.all([
+    prisma.project.findMany({
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      include: { memberships: { where: { leftAt: null }, select: { memberId: true } } },
+      ...skipTake(pg),
+    }),
+    prisma.project.count(),
+  ]);
   const viewerId = me(req).id;
   res.json(
+    page(
     projects.map(({ memberships, ...p }) => ({
       id: p.id,
       slug: p.slug,
@@ -67,6 +75,9 @@ projectsRouter.get("/", async (req, res) => {
       teamSize: memberships.length,
       onTeam: memberships.some((m) => m.memberId === viewerId),
     })),
+    total,
+    pg,
+    ),
   );
 });
 

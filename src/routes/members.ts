@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { page, pageOf, pageParams, skipTake } from "../services/paging.js";
 import { notify } from "../services/notifications.js";
 import { me } from "../auth.js";
 import { RULES, SKILL_NAMES, SkillLevel, skillFamily } from "../config/rules.js";
@@ -37,9 +38,22 @@ membersRouter.get("/", async (req, res) => {
         }
       : {}),
   };
+  const overall = () => prisma.member.count({ where: { leftAt: q.status === "alumni" ? { not: null } : null } });
+  if (req.query.limit !== undefined) {
+    // The directory: newest members first, one page at a time.
+    const pg = pageParams(req.query);
+    const [members, matching, total] = await Promise.all([
+      prisma.member.findMany({ where, include: { skills: true }, orderBy: [{ joinedAt: "desc" }, { id: "desc" }], ...skipTake(pg) }),
+      prisma.member.count({ where }),
+      overall(),
+    ]);
+    res.json({ ...page(await memberCards(prisma, members), matching, pg), overall: total });
+    return;
+  }
+  // Pickers (kudos, startup lead) want everyone.
   const [members, total] = await Promise.all([
     prisma.member.findMany({ where, include: { skills: true }, orderBy: { joinedAt: "asc" } }),
-    prisma.member.count({ where: { leftAt: q.status === "alumni" ? { not: null } : null } }),
+    overall(),
   ]);
   const cards = await memberCards(prisma, members);
   res.json({ members: cards.sort((a, b) => b.lifetimePoints - a.lifetimePoints), total });

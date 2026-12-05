@@ -3,6 +3,7 @@ import { Router } from "express";
 import { disconnectMember } from "../realtime.js";
 import { notify, teamIds } from "../services/notifications.js";
 import { z } from "zod";
+import { page, pageOf, pageParams, skipTake } from "../services/paging.js";
 import { hashPassword, me, requireAdmin } from "../auth.js";
 import { MilestoneType, RULES } from "../config/rules.js";
 import { prisma } from "../db.js";
@@ -91,19 +92,20 @@ adminRouter.get("/counts", requireAdmin, async (_req, res) => {
 adminRouter.get("/members", async (req, res) => {
   await requirePermission(prisma, me(req), "manage_members");
   const q = z.object({ q: z.string().trim().max(100).optional() }).parse(req.query);
-  const members = await prisma.member.findMany({
-    where: {
-      leftAt: null,
-      ...(q.q
-        ? { OR: [{ name: { contains: q.q, mode: "insensitive" } }, { skills: { some: { skill: { contains: q.q, mode: "insensitive" } } } }] }
-        : {}),
-    },
-    include: { skills: true },
-    orderBy: { joinedAt: "asc" },
-  });
+  const pg = pageParams(req.query);
+  const where = {
+    leftAt: null,
+    ...(q.q
+      ? { OR: [{ name: { contains: q.q, mode: "insensitive" as const } }, { skills: { some: { skill: { contains: q.q, mode: "insensitive" as const } } } }] }
+      : {}),
+  };
+  const [members, total] = await Promise.all([
+    prisma.member.findMany({ where, include: { skills: true }, orderBy: [{ joinedAt: "desc" }, { id: "desc" }], ...skipTake(pg) }),
+    prisma.member.count({ where }),
+  ]);
   const cards = await memberCards(prisma, members);
   const suspended = new Map(members.map((m) => [m.id, m.suspended]));
-  res.json(cards.map((c) => ({ ...c, suspended: suspended.get(c.id) ?? false })).sort((a, b) => b.lifetimePoints - a.lifetimePoints));
+  res.json(page(cards.map((c) => ({ ...c, suspended: suspended.get(c.id) ?? false })), total, pg));
 });
 
 const memberPatch = z.object({
@@ -143,7 +145,14 @@ adminRouter.patch("/members/:id", async (req, res) => {
 
 adminRouter.get("/applications", async (req, res) => {
   await requirePermission(prisma, me(req), "approve_applications");
-  res.json(await prisma.application.findMany({ orderBy: [{ status: "asc" }, { createdAt: "desc" }], take: 200 }));
+  const { status } = z.object({ status: z.enum(["pending", "handled", "all"]).default("all") }).parse(req.query);
+  const pg = pageParams(req.query);
+  const where = status === "pending" ? { status: "pending" as const } : status === "handled" ? { status: { not: "pending" as const } } : {};
+  const [rows, total] = await Promise.all([
+    prisma.application.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], ...skipTake(pg) }),
+    prisma.application.count({ where }),
+  ]);
+  res.json(page(rows, total, pg));
 });
 
 async function pendingApplication(id: string) {
@@ -197,12 +206,16 @@ adminRouter.post("/applications/:id/decline", async (req, res) => {
 
 adminRouter.get("/proofs", async (req, res) => {
   await requirePermission(prisma, me(req), "confirm_milestones");
-  const proofs = await prisma.milestoneProof.findMany({
-    include: { project: { select: { slug: true, name: true } }, sentBy: { select: { name: true } } },
-    orderBy: [{ status: "asc" }, { createdAt: "desc" }],
-    take: 100,
-  });
-  res.json(proofs);
+  const pg = pageParams(req.query);
+  const [proofs, total] = await Promise.all([
+    prisma.milestoneProof.findMany({
+      include: { project: { select: { slug: true, name: true } }, sentBy: { select: { name: true } } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...skipTake(pg),
+    }),
+    prisma.milestoneProof.count(),
+  ]);
+  res.json(page(proofs, total, pg));
 });
 
 const proofDecision = z.object({ decision: z.enum(["confirm", "send_back"]), note: z.string().trim().max(500).default("") });
@@ -261,12 +274,16 @@ adminRouter.post("/proofs/:id/decision", async (req, res) => {
 
 adminRouter.get("/expenses", async (req, res) => {
   await requirePermission(prisma, me(req), "approve_all_expenses");
-  const rows = await prisma.expense.findMany({
-    include: { project: { select: { slug: true, name: true, budgetCents: true } }, member: { select: { id: true, name: true } } },
-    orderBy: [{ status: "desc" }, { date: "desc" }],
-    take: 200,
-  });
-  res.json(rows.map((e) => ({ ...e, amount: e.amountCents / 100 })));
+  const pg = pageParams(req.query);
+  const [rows, total] = await Promise.all([
+    prisma.expense.findMany({
+      include: { project: { select: { slug: true, name: true, budgetCents: true } }, member: { select: { id: true, name: true } } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...skipTake(pg),
+    }),
+    prisma.expense.count(),
+  ]);
+  res.json(page(rows.map((e) => ({ ...e, amount: e.amountCents / 100 })), total, pg));
 });
 
 // ---------- startups ----------
@@ -274,7 +291,12 @@ adminRouter.get("/expenses", async (req, res) => {
 adminRouter.get("/startups", async (req, res) => {
   const viewer = me(req);
   await requirePermission(prisma, viewer, "manage_startups");
-  const projects = await prisma.project.findMany({ orderBy: { createdAt: "asc" } });
+  const pg = pageParams(req.query);
+  // Health and team need a full project detail each, so only this page's startups are worked out.
+  const [projects, total] = await Promise.all([
+    prisma.project.findMany({ orderBy: [{ createdAt: "desc" }, { id: "desc" }], ...skipTake(pg) }),
+    prisma.project.count(),
+  ]);
   const rows = await Promise.all(
     projects.map(async (p) => {
       const d = await projectDetail(prisma, p, viewer.id);
@@ -304,7 +326,7 @@ adminRouter.get("/startups", async (req, res) => {
       };
     }),
   );
-  res.json(rows);
+  res.json(page(rows, total, pg));
 });
 
 const newStartup = z.object({

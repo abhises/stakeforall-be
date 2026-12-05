@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { page, pageOf, pageParams, skipTake } from "../services/paging.js";
 import { me } from "../auth.js";
 import { OWNERSHIP } from "../config/rules.js";
 import { prisma } from "../db.js";
@@ -130,11 +131,13 @@ walletRouter.get("/ledger", async (req, res) => {
     ...(q.kind ? { kind: q.kind } : {}),
     ...(q.q ? { note: { contains: q.q, mode: "insensitive" } } : {}),
   };
+  const csv = q.format === "csv";
+  const pg = pageParams(req.query);
   const rows = await prisma.timeLog.findMany({
     where,
     include: { project: { select: { slug: true, name: true } }, approvedBy: { select: { name: true } } },
-    orderBy: [{ date: "desc" }, { createdAt: "desc" }],
-    take: q.format === "csv" ? 5000 : 100,
+    orderBy: [{ date: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+    ...(csv ? { skip: 0, take: 5000 } : skipTake(pg)),
   });
   const ledger = rows.map((r) => ({
     id: r.id,
@@ -164,21 +167,28 @@ walletRouter.get("/ledger", async (req, res) => {
     res.send([header, ...lines].join("\n"));
     return;
   }
-  const approved = ledger.filter((l) => l.status === "approved");
+  // Totals cover every matching entry, not just this page.
+  const [total, sums] = await Promise.all([
+    prisma.timeLog.count({ where }),
+    prisma.timeLog.aggregate({ where: { ...where, status: "approved" }, _sum: { hours: true, points: true } }),
+  ]);
   res.json({
-    entries: ledger,
-    totals: {
-      hours: round2(approved.reduce((a, l) => a + l.hours, 0)),
-      points: round2(approved.reduce((a, l) => a + l.points, 0)),
-    },
+    ...page(ledger, total, pg),
+    totals: { hours: round2(sums._sum.hours ?? 0), points: round2(sums._sum.points ?? 0) },
   });
 });
 
 walletRouter.get("/expenses", async (req, res) => {
-  const rows = await prisma.expense.findMany({
-    where: { memberId: me(req).id },
-    include: { project: { select: { slug: true, name: true } } },
-    orderBy: { date: "desc" },
-  });
-  res.json(rows.map((e) => ({ ...e, amount: e.amountCents / 100 })));
+  const pg = pageParams(req.query);
+  const where = { memberId: me(req).id };
+  const [rows, total] = await Promise.all([
+    prisma.expense.findMany({
+      where,
+      include: { project: { select: { slug: true, name: true } } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...skipTake(pg),
+    }),
+    prisma.expense.count({ where }),
+  ]);
+  res.json(page(rows.map((e) => ({ ...e, amount: e.amountCents / 100 })), total, pg));
 });

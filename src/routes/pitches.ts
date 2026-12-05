@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { notify } from "../services/notifications.js";
 import { z } from "zod";
+import { page, pageOf, pageParams, skipTake } from "../services/paging.js";
 import { me } from "../auth.js";
 import { MilestoneType, RULES, SKILL_NAMES, skillFamily } from "../config/rules.js";
 import { prisma } from "../db.js";
@@ -58,15 +59,16 @@ async function mySkills(memberId: string) {
 }
 
 const listSchema = z.object({
-  sort: z.enum(["votes", "new", "interest"]).default("votes"),
+  sort: z.enum(["votes", "new", "interest"]).default("new"),
   matched: z.enum(["true", "false"]).optional(),
 });
 
 pitchesRouter.get("/", async (req, res) => {
   const q = listSchema.parse(req.query);
+  const pg = pageParams(req.query);
   const viewer = me(req);
   const [pitches, skills] = await Promise.all([
-    prisma.pitch.findMany({ where: { status: "open" }, include, orderBy: { createdAt: "desc" } }),
+    prisma.pitch.findMany({ where: { status: "open" }, include, orderBy: [{ createdAt: "desc" }, { id: "desc" }] }),
     mySkills(viewer.id),
   ]);
   let views = pitches.map((p) => pitchView(p, viewer.id, skills));
@@ -74,7 +76,8 @@ pitchesRouter.get("/", async (req, res) => {
   if (q.matched === "true") views = views.filter((v) => v.needs.some((n) => n.matchesYou));
   if (q.sort === "votes") views.sort((a, b) => b.votes - a.votes);
   if (q.sort === "interest") views.sort((a, b) => b.interested.length - a.interested.length);
-  res.json(views);
+  // Votes and interest are computed, so the ranking (and the page) is cut in memory.
+  res.json(pageOf(views, pg));
 });
 
 pitchesRouter.get("/:id", async (req, res) => {

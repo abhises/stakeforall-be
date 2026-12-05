@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { page, pageOf, pageParams, skipTake } from "../services/paging.js";
 import { me } from "../auth.js";
 import { prisma } from "../db.js";
 import { badRequest, notFound } from "../middleware/errors.js";
@@ -17,14 +18,21 @@ const listSchema = z.object({
 eventsRouter.get("/", async (req, res) => {
   const q = listSchema.parse(req.query);
   const viewer = me(req);
+  const pg = pageParams(req.query);
   const now = new Date();
-  const events = await prisma.event.findMany({
-    where: { ...(q.when === "upcoming" ? { endsAt: { gte: now } } : { endsAt: { lt: now } }), ...(q.kind ? { kind: q.kind } : {}) },
-    include: { host: { select: { id: true, name: true } }, rsvps: { where: { going: true }, include: { member: { select: { name: true } } } } },
-    orderBy: { startsAt: q.when === "upcoming" ? "asc" : "desc" },
-    take: 50,
-  });
+  const where = { ...(q.when === "upcoming" ? { endsAt: { gte: now } } : { endsAt: { lt: now } }), ...(q.kind ? { kind: q.kind } : {}) };
+  const [events, total] = await Promise.all([
+    prisma.event.findMany({
+      where,
+      include: { host: { select: { id: true, name: true } }, rsvps: { where: { going: true }, include: { member: { select: { name: true } } } } },
+      // Upcoming: the next one first. Past: the latest first.
+      orderBy: [{ startsAt: q.when === "upcoming" ? "asc" : "desc" }, { id: "asc" }],
+      ...skipTake(pg),
+    }),
+    prisma.event.count({ where }),
+  ]);
   res.json(
+    page(
     events.map(({ rsvps, ...e }) => {
       const mine = rsvps.find((r) => r.memberId === viewer.id);
       return {
@@ -35,6 +43,9 @@ eventsRouter.get("/", async (req, res) => {
         remindYou: mine?.remind ?? false,
       };
     }),
+    total,
+    pg,
+    ),
   );
 });
 
