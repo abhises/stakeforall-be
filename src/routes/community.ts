@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { notify } from "../services/notifications.js";
 import { z } from "zod";
 import { me } from "../auth.js";
 import { SKILL_NAMES, skillFamily } from "../config/rules.js";
@@ -172,13 +173,20 @@ communityRouter.post("/help/:id/take", async (req, res) => {
     data: { status: "helping", helperId: viewer.id },
   });
   if (taken.count === 0) throw conflict("Someone just took it");
+  await notify(help.askedById, {
+    kind: "help",
+    title: `${viewer.name} is helping with your request`,
+    body: help.title,
+    href: "/community",
+    actorId: viewer.id,
+  });
   res.json({ ok: true });
 });
 
 /** The person who asked confirms it's done; the helper's hours go into the ledger, approved. */
 communityRouter.post("/help/:id/done", async (req, res) => {
   const viewer = me(req);
-  await prisma.$transaction(async (tx) => {
+  const done = await prisma.$transaction(async (tx) => {
     const help = await tx.helpRequest.findUnique({ where: { id: req.params.id }, include: { helper: true, project: true } });
     if (!help) throw notFound("Help request");
     if (help.askedById !== viewer.id) throw new HttpError(403, "Only the person who asked can mark it done");
@@ -213,6 +221,14 @@ communityRouter.post("/help/:id/done", async (req, res) => {
       linkLabel: "Open",
       actorId: help.helper.id,
     });
+    return { helperId: help.helper.id, title: help.title, hours: help.hours, points: calc.points, project: help.project.name };
+  });
+  await notify(done.helperId, {
+    kind: "help",
+    title: `${viewer.name} marked your help on ${done.project} as done`,
+    body: `+${done.points} points for ${done.hours} h · ${done.title}`,
+    href: "/wallet",
+    actorId: viewer.id,
   });
   res.json({ ok: true });
 });
@@ -247,6 +263,7 @@ communityRouter.post("/kudos", async (req, res) => {
   const to = await prisma.member.findUnique({ where: { id: body.toId } });
   if (!to || to.leftAt) throw notFound("Member");
   await prisma.kudos.create({ data: { fromId: viewer.id, ...body } });
+  await notify(to.id, { kind: "kudos", title: `${viewer.name} sent you kudos: ${body.tag}`, body: body.message, href: "/community", actorId: viewer.id });
   res.status(201).json({ ok: true });
 });
 

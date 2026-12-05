@@ -7,6 +7,9 @@ import { calculatePoints, memberPayout, round2 } from "../domain/points.js";
 import { Prisma, type Member, type Project } from "../generated/prisma/client.js";
 import { HttpError, badRequest, conflict, notFound } from "../middleware/errors.js";
 import { can, requirePermission, type Permission } from "../services/permissions.js";
+import { leadIds, notify, teamIds } from "../services/notifications.js";
+
+const eur = (c: number) => `€${(c / 100).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 import {
   activeMembership,
   activeMonthsOf,
@@ -102,6 +105,13 @@ projectsRouter.post("/:slug/join", async (req, res) => {
     });
     return project;
   });
+  await notify(await leadIds(prisma, project.id), {
+    kind: "startup",
+    title: `${member.name} joined ${project.name}`,
+    body: `Your team now has another ${weeklyHours ?? RULES.minWeeklyHoursPerProject} h a week.`,
+    href: `/projects/${project.slug}`,
+    actorId: member.id,
+  });
   res.json(await projectDetail(prisma, project, member.id));
 });
 
@@ -170,9 +180,22 @@ projectsRouter.post("/:slug/stage", async (req, res) => {
       linkLabel: "Open",
       actorId: member.id,
     });
-    return tx.project.update({ where: { id: project.id }, data });
+    return { project: await tx.project.update({ where: { id: project.id }, data }), text };
   });
-  res.json(await projectDetail(prisma, updated, member.id));
+  await notify(await teamIds(prisma, updated.project.id), {
+    kind: body.stage === "company" ? "startup" : "milestone",
+    title: {
+      continuing: `${updated.project.name} hit its milestone`,
+      vote: `${updated.project.name} is up for a vote`,
+      sprint: `${updated.project.name} started sprint ${updated.project.sprintNumber}`,
+      company: `${updated.project.name} became a company`,
+      stopped: `${updated.project.name} stopped`,
+    }[body.stage],
+    body: updated.text,
+    href: `/projects/${updated.project.slug}`,
+    actorId: member.id,
+  });
+  res.json(await projectDetail(prisma, updated.project, member.id));
 });
 
 const continuationSchema = z.object({ continue: z.boolean() });
@@ -207,6 +230,15 @@ projectsRouter.post("/:slug/tasks", async (req, res) => {
   }
   const count = await prisma.task.count({ where: { projectId: project.id } });
   await prisma.task.create({ data: { projectId: project.id, title: body.title, ownerId: body.ownerId, position: count } });
+  if (body.ownerId) {
+    await notify(body.ownerId, {
+      kind: "task",
+      title: `${member.name} gave you a task on ${project.name}`,
+      body: body.title,
+      href: `/projects/${project.slug}`,
+      actorId: member.id,
+    });
+  }
   res.status(201).json(await projectDetail(prisma, project, member.id));
 });
 
@@ -266,6 +298,15 @@ projectsRouter.post("/:slug/timelogs", async (req, res) => {
       status: pm.isLead ? "approved" : "pending",
     },
   });
+  if (!pm.isLead) {
+    await notify(await leadIds(prisma, project.id), {
+      kind: "hours",
+      title: `${member.name} logged ${body.hours} h on ${project.name}`,
+      body: `${body.note} · waiting for your approval`,
+      href: `/projects/${project.slug}`,
+      actorId: member.id,
+    });
+  }
   res.status(201).json(log);
 });
 
@@ -283,6 +324,13 @@ projectsRouter.post("/:slug/timelogs/:logId/decision", async (req, res) => {
   await prisma.timeLog.update({
     where: { id: log.id },
     data: { status: approve ? "approved" : "rejected", approvedById: member.id },
+  });
+  await notify(log.memberId, {
+    kind: "hours",
+    title: `${member.name} ${approve ? "approved" : "rejected"} your ${log.hours} h on ${project.name}`,
+    body: approve ? `+${log.points} points · ${log.note}` : log.note,
+    href: approve ? "/wallet" : `/projects/${project.slug}`,
+    actorId: member.id,
   });
   res.json(await projectDetail(prisma, project, member.id));
 });
@@ -311,6 +359,13 @@ projectsRouter.post("/:slug/expenses", async (req, res) => {
       amountCents: Math.round(body.amount * 100),
       date: new Date(`${body.date}T00:00:00Z`),
     },
+  });
+  await notify(await leadIds(prisma, project.id), {
+    kind: "expense",
+    title: `${member.name} claimed ${eur(expense.amountCents)} on ${project.name}`,
+    body: `${body.title} · waiting for your approval`,
+    href: `/projects/${project.slug}`,
+    actorId: member.id,
   });
   res.status(201).json(expense);
 });
@@ -346,9 +401,17 @@ projectsRouter.post("/:slug/expenses/:expenseId/status", async (req, res) => {
       if (project.budgetCents < expense.amountCents) throw conflict("Not enough left in the shared budget");
       await tx.project.update({ where: { id: project.id }, data: { budgetCents: { decrement: expense.amountCents } } });
     }
-    return tx.expense.update({ where: { id: expense.id }, data: { status, decidedById: member.id } });
+    const updated = await tx.expense.update({ where: { id: expense.id }, data: { status, decidedById: member.id } });
+    return { updated, project };
   });
-  res.json(result);
+  await notify(result.updated.memberId, {
+    kind: "expense",
+    title: `Your ${eur(result.updated.amountCents)} claim on ${result.project.name} was ${status === "paid" ? "paid" : status}`,
+    body: result.updated.title,
+    href: "/wallet",
+    actorId: member.id,
+  });
+  res.json(result.updated);
 });
 
 // ---------- money ----------

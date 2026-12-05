@@ -1,5 +1,6 @@
 import { Router, type Request } from "express";
 import { z } from "zod";
+import { adminIds, notify } from "../services/notifications.js";
 import { me } from "../auth.js";
 import { prisma } from "../db.js";
 import { HttpError, notFound } from "../middleware/errors.js";
@@ -203,6 +204,13 @@ workspaceRouter.post("/proofs", async (req, res) => {
     text: `${project.name} sent proof for "${project.milestoneTitle}".`,
     href: `/projects/${project.slug}`,
     linkLabel: "Open",
+    actorId: member.id,
+  });
+  await notify(await adminIds(prisma), {
+    kind: "milestone",
+    title: `${project.name} sent proof for its milestone`,
+    body: `"${project.milestoneTitle}" · ${body.kind}`,
+    href: "/admin/proofs",
     actorId: member.id,
   });
   res.status(201).json(proof);

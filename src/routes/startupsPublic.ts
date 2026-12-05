@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
+import { adminIds, notify } from "../services/notifications.js";
 import { OWNERSHIP, RULES, skillFamily } from "../config/rules.js";
 import { prisma } from "../db.js";
 import { round2, sharesOf } from "../domain/points.js";
@@ -116,6 +117,12 @@ startupsPublicRouter.post("/:slug/apply", applyLimiter, async (req, res) => {
     },
   });
   await logActivity(prisma, { kind: "member", text: `${body.name} applied for ${role.title} at ${p.name}.`, href: "/admin/applications", linkLabel: "Review" });
+  await notify(await adminIds(prisma), {
+    kind: "application",
+    title: `${body.name} applied for ${role.title} at ${p.name}`,
+    body: body.note || null,
+    href: "/admin/applications",
+  });
   res.status(201).json({ ok: true });
 });
 

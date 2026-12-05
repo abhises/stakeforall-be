@@ -1,6 +1,7 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
+import { adminIds, notify } from "../services/notifications.js";
 import { OWNERSHIP, RULES, SKILL_LEVELS, SKILL_NAMES, TENURE_BANDS } from "../config/rules.js";
 import { prisma } from "../db.js";
 import { splitProfit } from "../domain/points.js";
@@ -66,6 +67,12 @@ publicRouter.post("/applications", applyLimiter, async (req, res) => {
         : `${body.name} applied to join${body.skills[0] ? ` as ${body.skills[0].toLowerCase()}` : ""}.`,
     href: "/admin/applications",
     linkLabel: "Review",
+  });
+  await notify(await adminIds(prisma), {
+    kind: "application",
+    title: body.kind === "startup" ? `${body.name} wants to bring a startup` : `${body.name} applied to join`,
+    body: body.kind === "startup" ? body.idea.slice(0, 160) : body.skills.join(", ") || null,
+    href: "/admin/applications",
   });
   res.status(201).json({ id: application.id, status: application.status });
 });

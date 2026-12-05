@@ -49,7 +49,10 @@ export async function destroySession(req: Request, res: Response) {
 }
 
 function readToken(req: Request): string | null {
-  const header = req.headers.cookie;
+  return tokenFromCookieHeader(req.headers.cookie);
+}
+
+function tokenFromCookieHeader(header: string | undefined): string | null {
   if (!header) return null;
   for (const part of header.split(";")) {
     const [k, ...v] = part.trim().split("=");
@@ -64,13 +67,19 @@ declare module "express-serve-static-core" {
   }
 }
 
+/** The logged-in member for a Cookie header, or null. Also used to authenticate socket connections. */
+export async function memberFromCookieHeader(header: string | undefined): Promise<Member | null> {
+  const token = tokenFromCookieHeader(header);
+  if (!token) return null;
+  const session = await prisma.session.findUnique({ where: { id: tokenId(token) }, include: { member: true } });
+  if (session && session.expiresAt > new Date() && !session.member.leftAt && !session.member.suspended) return session.member;
+  return null;
+}
+
 /** Attaches req.member when a valid session cookie is present. */
 export const loadSession: RequestHandler = async (req, _res, next) => {
-  const token = readToken(req);
-  if (token) {
-    const session = await prisma.session.findUnique({ where: { id: tokenId(token) }, include: { member: true } });
-    if (session && session.expiresAt > new Date() && !session.member.leftAt && !session.member.suspended) req.member = session.member;
-  }
+  const member = await memberFromCookieHeader(req.headers.cookie);
+  if (member) req.member = member;
   next();
 };
 

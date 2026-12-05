@@ -6,6 +6,7 @@ import { adminRouter } from "./routes/admin.js";
 import { authRouter } from "./routes/auth.js";
 import { communityRouter } from "./routes/community.js";
 import { membersRouter } from "./routes/members.js";
+import { notificationsRouter } from "./routes/notifications.js";
 import { pitchesRouter } from "./routes/pitches.js";
 import { projectsRouter } from "./routes/projects.js";
 import { publicRouter } from "./routes/public.js";
@@ -37,6 +38,7 @@ export function createApp() {
   app.use("/api", requireAuth);
   app.use("/api/admin", adminRouter);
   app.use("/api/members", membersRouter);
+  app.use("/api/notifications", notificationsRouter);
   app.use("/api/projects/:slug/workspace", workspaceRouter);
   app.use("/api/projects", projectsRouter);
   app.use("/api/wallet", walletRouter);

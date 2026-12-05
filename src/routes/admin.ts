@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Router } from "express";
+import { disconnectMember } from "../realtime.js";
+import { notify, teamIds } from "../services/notifications.js";
 import { z } from "zod";
 import { hashPassword, me, requireAdmin } from "../auth.js";
 import { MilestoneType, RULES } from "../config/rules.js";
@@ -123,6 +125,17 @@ adminRouter.patch("/members/:id", async (req, res) => {
     // Suspending logs them out everywhere.
     if (body.suspended) await tx.session.deleteMany({ where: { memberId: target.id } });
   });
+  if (body.suspended) disconnectMember(target.id);
+  if (body.role && body.role !== target.role) {
+    const label = { admin: "admin", member: "member", observer: "observer" }[body.role];
+    await notify(target.id, {
+      kind: "account",
+      title: `${viewer.name} made you ${body.role === "admin" ? "an" : "a"} ${label}`,
+      body: body.role === "admin" ? "You can now open the admin area from the sidebar." : null,
+      href: body.role === "admin" ? "/admin" : body.role === "observer" ? "/partner" : "/members",
+      actorId: viewer.id,
+    });
+  }
   res.status(204).end();
 });
 
@@ -202,13 +215,13 @@ adminRouter.post("/proofs/:id/decision", async (req, res) => {
   const viewer = me(req);
   await requirePermission(prisma, viewer, "confirm_milestones");
   const { decision, note } = proofDecision.parse(req.body);
-  await prisma.$transaction(async (tx) => {
+  const handled = await prisma.$transaction(async (tx) => {
     const proof = await tx.milestoneProof.findUnique({ where: { id: req.params.id }, include: { project: true } });
     if (!proof) throw notFound("Milestone proof");
     if (proof.status !== "waiting") throw conflict("This proof was already handled");
     if (decision === "send_back") {
       await tx.milestoneProof.update({ where: { id: proof.id }, data: { status: "sent_back", adminNote: note, decidedAt: new Date() } });
-      return;
+      return { proof, firstMilestone: false };
     }
     await tx.milestoneProof.update({ where: { id: proof.id }, data: { status: "confirmed", adminNote: note, decidedAt: new Date() } });
     const p = proof.project;
@@ -228,6 +241,18 @@ adminRouter.post("/proofs/:id/decision", async (req, res) => {
       linkLabel: "Open",
       actorId: proof.sentById,
     });
+    return { proof, firstMilestone };
+  });
+  const { proof, firstMilestone } = handled;
+  await notify(decision === "confirm" ? await teamIds(prisma, proof.projectId) : proof.sentById, {
+    kind: "milestone",
+    title:
+      decision === "confirm"
+        ? `${proof.project.name} hit "${proof.milestone}"${firstMilestone ? " and earned the shared budget" : ""}`
+        : `${viewer.name} sent back the milestone proof for ${proof.project.name}`,
+    body: note || (decision === "confirm" ? "An admin confirmed the proof." : "Check the note and send it again."),
+    href: `/projects/${proof.project.slug}`,
+    actorId: viewer.id,
   });
   res.json({ ok: true });
 });
@@ -323,6 +348,13 @@ adminRouter.post("/startups", async (req, res) => {
     });
     await logActivity(tx, { kind: "startup", text: `${project.name} joined Stakeforall, led by ${lead.name}.`, href: `/projects/${project.slug}`, linkLabel: "Open", actorId: viewer.id });
     return project;
+  });
+  await notify(body.leadId, {
+    kind: "startup",
+    title: `${viewer.name} made you lead of ${created.name}`,
+    body: `First milestone: ${created.milestoneTitle}`,
+    href: `/projects/${created.slug}`,
+    actorId: viewer.id,
   });
   res.status(201).json({ slug: created.slug });
 });

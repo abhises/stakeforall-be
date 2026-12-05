@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { notify } from "../services/notifications.js";
 import { me } from "../auth.js";
 import { RULES, SKILL_NAMES, SkillLevel, skillFamily } from "../config/rules.js";
 import { prisma } from "../db.js";
@@ -126,7 +127,7 @@ const reviewSchema = z.object({
 membersRouter.post("/:id/reviews", async (req, res) => {
   const body = reviewSchema.parse(req.body);
   const reviewer = me(req);
-  await prisma.$transaction(async (tx) => {
+  const reviewed = await prisma.$transaction(async (tx) => {
     const member = await getMember(tx, req.params.id);
     if (member.id === reviewer.id) throw badRequest("Skill levels are never self-declared");
     const has = await tx.memberSkill.findUnique({ where: { memberId_skill: { memberId: member.id, skill: body.skill } } });
@@ -148,6 +149,14 @@ membersRouter.post("/:id/reviews", async (req, res) => {
     const reviews = await tx.peerReview.findMany({ where: { memberId: member.id, skill: body.skill } });
     const level = levelFromReviews(reviews) ?? has.level;
     await tx.memberSkill.update({ where: { memberId_skill: { memberId: member.id, skill: body.skill } }, data: { level } });
+    return { memberId: member.id, level };
+  });
+  await notify(reviewed.memberId, {
+    kind: "review",
+    title: `${reviewer.name} reviewed your ${body.skill} skill`,
+    body: `Your ${body.skill} level is now ${reviewed.level}.`,
+    href: "/members",
+    actorId: reviewer.id,
   });
   res.status(201).json({ ok: true });
 });

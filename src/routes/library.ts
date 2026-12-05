@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { adminIds, notify } from "../services/notifications.js";
 import { me } from "../auth.js";
 import { prisma } from "../db.js";
 import { conflict, HttpError, notFound } from "../middleware/errors.js";
@@ -83,7 +84,15 @@ libraryRouter.post("/tools/:id/seat", async (req, res) => {
   const existing = await prisma.toolSeat.findUnique({ where: key });
   if (existing?.status === "granted") throw conflict("You already have a seat");
   if (existing) await prisma.toolSeat.delete({ where: key });
-  else await prisma.toolSeat.create({ data: { toolId: tool.id, memberId: viewer.id } });
+  else {
+    await prisma.toolSeat.create({ data: { toolId: tool.id, memberId: viewer.id } });
+    await notify(await adminIds(prisma), {
+      kind: "tool",
+      title: `${viewer.name} asked for a ${tool.name} seat`,
+      href: "/admin#tools",
+      actorId: viewer.id,
+    });
+  }
   res.json({ requested: !existing });
 });
 
@@ -100,8 +109,16 @@ libraryRouter.get("/tools/requests", async (req, res) => {
 libraryRouter.post("/tools/:id/seats/:memberId/grant", async (req, res) => {
   if (me(req).role !== "admin") throw new HttpError(403, "Admins only");
   const key = { toolId_memberId: { toolId: req.params.id, memberId: req.params.memberId } };
-  if (!(await prisma.toolSeat.findUnique({ where: key }))) throw notFound("Seat request");
+  const seat = await prisma.toolSeat.findUnique({ where: key, include: { tool: { select: { name: true } } } });
+  if (!seat) throw notFound("Seat request");
   await prisma.toolSeat.update({ where: key, data: { status: "granted" } });
+  await notify(seat.memberId, {
+    kind: "tool",
+    title: `You got a ${seat.tool.name} seat`,
+    body: "Find the login details in the community library.",
+    href: "/community",
+    actorId: me(req).id,
+  });
   res.json({ ok: true });
 });
 

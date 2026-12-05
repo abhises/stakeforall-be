@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { notify } from "../services/notifications.js";
 import { z } from "zod";
 import { me } from "../auth.js";
 import { MilestoneType, RULES, SKILL_NAMES, skillFamily } from "../config/rules.js";
@@ -165,6 +166,13 @@ pitchesRouter.post("/:id/interest", async (req, res) => {
   const skill = body.skill ?? skills[0];
   if (!skill || !skills.includes(skill)) throw badRequest("Pick one of your skills");
   await prisma.pitchInterest.create({ data: { pitchId: pitch.id, memberId: viewer.id, skill } });
+  await notify(pitch.pitchedById, {
+    kind: "pitch",
+    title: `${viewer.name} is interested in ${pitch.title}`,
+    body: `Would bring ${skill}.`,
+    href: `/pitches/${pitch.id}`,
+    actorId: viewer.id,
+  });
 
   const after = await prisma.pitch.findUniqueOrThrow({ where: { id: pitch.id }, include });
   const r = readiness(after);
@@ -174,6 +182,12 @@ pitchesRouter.post("/:id/interest", async (req, res) => {
       text: `${pitch.title} reached ${r.target} interested people on the pitch board.`,
       href: `/pitches/${pitch.id}`,
       linkLabel: "View",
+    });
+    await notify(pitch.pitchedById, {
+      kind: "pitch",
+      title: `${pitch.title} is ready to become a startup`,
+      body: `${r.target} people are in, covering enough skills. Start it from the pitch page.`,
+      href: `/pitches/${pitch.id}`,
     });
   }
   res.json({ interested: true });
@@ -185,7 +199,17 @@ pitchesRouter.post("/:id/comments", async (req, res) => {
   const { body } = commentSchema.parse(req.body);
   const pitch = await prisma.pitch.findUnique({ where: { id: req.params.id } });
   if (!pitch) throw notFound("Pitch");
-  await prisma.pitchComment.create({ data: { pitchId: pitch.id, memberId: me(req).id, body } });
+  const viewer = me(req);
+  const earlier = await prisma.pitchComment.findMany({ where: { pitchId: pitch.id }, select: { memberId: true }, distinct: ["memberId"] });
+  await prisma.pitchComment.create({ data: { pitchId: pitch.id, memberId: viewer.id, body } });
+  // The pitcher and everyone who commented before hear about new comments.
+  await notify([pitch.pitchedById, ...earlier.map((c) => c.memberId)], {
+    kind: "pitch",
+    title: `${viewer.name} commented on ${pitch.title}`,
+    body: body.length > 160 ? `${body.slice(0, 157)}…` : body,
+    href: `/pitches/${pitch.id}`,
+    actorId: viewer.id,
+  });
   res.status(201).json({ ok: true });
 });
 
@@ -245,7 +269,14 @@ pitchesRouter.post("/:id/convert", async (req, res) => {
       linkLabel: "Open",
       actorId: viewer.id,
     });
-    return created;
+    return { ...created, teamIds: team.map((i) => i.memberId) };
+  });
+  await notify(project.teamIds, {
+    kind: "startup",
+    title: `${project.name} is now a startup, and you're on the team`,
+    body: `Sprint 1: ${project.milestoneTitle}`,
+    href: `/projects/${project.slug}`,
+    actorId: viewer.id,
   });
   res.status(201).json({ slug: project.slug });
 });

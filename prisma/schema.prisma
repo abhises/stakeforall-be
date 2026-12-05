@@ -144,6 +144,8 @@ model Member {
   kudosReceived     Kudos[]             @relation("KudosTo")
   kudosPlusOnes     KudosPlusOne[]
   activities        Activity[]
+  notifications     Notification[]      @relation("NotificationRecipient")
+  notificationsSent Notification[]      @relation("NotificationActor")
   milestoneProofs   MilestoneProof[]
   roadmapItems      RoadmapItem[]
   experiments       Experiment[]
@@ -491,6 +493,44 @@ model Activity {
 
   @@index([createdAt])
   @@map("activities")
+}
+
+// ---------- Notifications (personal, real-time over socket.io) ----------
+
+enum NotificationKind {
+  hours
+  expense
+  task
+  kudos
+  help
+  pitch
+  startup
+  application
+  milestone
+  tool
+  review
+  account
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  /// Who it's for.
+  memberId  String
+  member    Member           @relation("NotificationRecipient", fields: [memberId], references: [id], onDelete: Cascade)
+  /// Who caused it, if anyone (shown as their initials).
+  actorId   String?
+  actor     Member?          @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+  kind      NotificationKind
+  title     String
+  body      String?
+  /// In-app link opened when the notification is clicked, e.g. /projects/tidewell.
+  href      String?
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  @@index([memberId, createdAt])
+  @@index([memberId, readAt])
+  @@map("notifications")
 }
 
 // ---------- Milestone proofs (admins confirm) ----------
