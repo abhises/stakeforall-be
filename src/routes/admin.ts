@@ -283,12 +283,17 @@ adminRouter.get("/startups", async (req, res) => {
 });
 
 const newStartup = z.object({
-  name: z.string().trim().min(1).max(80),
-  slug: z.string().trim().regex(/^[a-z0-9-]{2,40}$/, "Use 2–40 lowercase letters, numbers and dashes"),
-  tagline: z.string().trim().min(1).max(200),
-  leadId: z.string().min(1),
+  name: z.string().trim().min(1, "Enter a name").max(80, "Keep the name under 80 characters"),
+  slug: z
+    .string()
+    .trim()
+    .min(2, "Use at least 2 characters")
+    .max(40, "Use at most 40 characters")
+    .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Use lowercase letters, numbers and single dashes, with no dash at the start or end"),
+  tagline: z.string().trim().min(1, "Enter a one-line description").max(200, "Keep it under 200 characters"),
+  leadId: z.string().min(1, "Pick a lead"),
   milestoneType: z.enum(MilestoneType),
-  milestoneTitle: z.string().trim().min(1).max(200),
+  milestoneTitle: z.string().trim().min(1, "Enter the first milestone").max(200, "Keep it under 200 characters"),
 });
 
 /** Admins can start a startup directly, e.g. one brought in from outside. */
@@ -297,11 +302,11 @@ adminRouter.post("/startups", async (req, res) => {
   await requirePermission(prisma, viewer, "manage_startups");
   const body = newStartup.parse(req.body);
   const created = await serializable(async (tx) => {
-    if (await tx.project.findUnique({ where: { slug: body.slug } })) throw conflict("That web address is taken");
+    if (await tx.project.findUnique({ where: { slug: body.slug } })) throw conflict("That web address is taken", "slug");
     const lead = await tx.member.findUnique({ where: { id: body.leadId } });
-    if (!lead || lead.leftAt || lead.role === "observer") throw badRequest("Pick an active member as lead");
+    if (!lead || lead.leftAt || lead.role === "observer") throw badRequest("Pick an active member as lead", "leadId");
     if ((await activeProjectsOf(tx, lead.id)).length >= RULES.maxActiveProjectsPerMember) {
-      throw conflict(`${lead.name} is already on ${RULES.maxActiveProjectsPerMember} startups`);
+      throw conflict(`${lead.name} is already on ${RULES.maxActiveProjectsPerMember} startups`, "leadId");
     }
     const project = await tx.project.create({
       data: {

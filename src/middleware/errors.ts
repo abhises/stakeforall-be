@@ -5,14 +5,16 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The request field the error is about, so forms can show it next to that input. */
+    readonly field?: string,
   ) {
     super(message);
   }
 }
 
 export const notFound = (what: string) => new HttpError(404, `${what} not found`);
-export const badRequest = (message: string) => new HttpError(400, message);
-export const conflict = (message: string) => new HttpError(409, message);
+export const badRequest = (message: string, field?: string) => new HttpError(400, message, field);
+export const conflict = (message: string, field?: string) => new HttpError(409, message, field);
 
 export const notFoundHandler: RequestHandler = (req, res) => {
   res.status(404).json({ error: `No route for ${req.method} ${req.path}` });
@@ -27,7 +29,7 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     return;
   }
   if (err instanceof HttpError) {
-    res.status(err.status).json({ error: err.message });
+    res.status(err.status).json(err.field ? { error: err.message, field: err.field } : { error: err.message });
     return;
   }
   if (err?.type === "entity.parse.failed") {
