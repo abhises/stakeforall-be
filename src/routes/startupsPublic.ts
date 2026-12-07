@@ -42,13 +42,34 @@ async function teamOf(projectId: string) {
   });
 }
 
+/** The public "Our projects" list: every published startup that hasn't stopped. */
 startupsPublicRouter.get("/", async (_req, res) => {
   const rows = await prisma.project.findMany({
     where: { isPublic: true, stage: { not: "stopped" } },
-    select: { slug: true, name: true, tagline: true, stage: true },
+    include: {
+      _count: { select: { memberships: { where: { leftAt: null } }, openRoles: true } },
+    },
     orderBy: { createdAt: "asc" },
   });
-  res.json(rows);
+  res.json(
+    rows.map((p) => {
+      const weeksLeft = Math.ceil((p.milestoneDeadline.getTime() - Date.now()) / (7 * 864e5));
+      const sprintWeek = Math.min(RULES.sprintWeeks, Math.max(1, RULES.sprintWeeks - weeksLeft + 1));
+      return {
+        slug: p.slug,
+        name: p.name,
+        tagline: p.tagline,
+        description: p.description,
+        stage: p.stage,
+        sprintNumber: p.sprintNumber,
+        sprintWeek: p.stage === "sprint" || p.stage === "vote" ? sprintWeek : null,
+        sprintWeeks: RULES.sprintWeeks,
+        milestone: p.stage === "sprint" || p.stage === "vote" ? p.milestoneTitle : p.nextMilestone || p.milestoneTitle,
+        teamSize: p._count.memberships,
+        openRoles: p._count.openRoles,
+      };
+    }),
+  );
 });
 
 startupsPublicRouter.get("/:slug", async (req, res) => {

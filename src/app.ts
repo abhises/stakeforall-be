@@ -3,6 +3,7 @@ import express from "express";
 import { loadSession, requireAuth } from "./auth.js";
 import { errorHandler, notFoundHandler } from "./middleware/errors.js";
 import { adminRouter } from "./routes/admin.js";
+import { blogAdminRouter, blogPublicRouter } from "./routes/blog.js";
 import { authRouter } from "./routes/auth.js";
 import { communityRouter } from "./routes/community.js";
 import { membersRouter } from "./routes/members.js";
@@ -30,12 +31,14 @@ export function createApp() {
     res.json({ ok: true });
   });
   app.use("/api/public/startups", startupsPublicRouter);
+  app.use("/api/public/blog", blogPublicRouter);
   app.use("/api/public", publicRouter);
   app.use("/api", loadSession);
   app.use("/api/auth", authRouter);
 
   // Everything below needs a logged-in member.
   app.use("/api", requireAuth);
+  app.use("/api/admin/blog", blogAdminRouter);
   app.use("/api/admin", adminRouter);
   app.use("/api/members", membersRouter);
   app.use("/api/notifications", notificationsRouter);

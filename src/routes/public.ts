@@ -125,6 +125,55 @@ async function mailApplication(a: { kind: string; name: string; email: string; s
   );
 }
 
+// ---------- investors ----------
+
+const interestLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, standardHeaders: "draft-8", legacyHeaders: false });
+
+const interestSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  email: z.email().max(200),
+  amount: z.number().int().min(0).max(10_000_000).optional(),
+  startup: z.string().trim().max(100).default(""),
+  message: z.string().trim().max(1000).default(""),
+});
+
+/**
+ * "I'd like to invest": nothing is binding yet, so this only tells the admins (in the app and by email,
+ * with the investor as reply-to). Nothing is emailed to the address typed in.
+ */
+publicRouter.post("/investor-interest", interestLimiter, async (req, res) => {
+  const body = interestSchema.parse(req.body);
+  const project = body.startup ? await prisma.project.findFirst({ where: { slug: body.startup, isPublic: true } }) : null;
+  const what = project ? `in ${project.name}` : "in Stakeforall startups";
+  const amount = body.amount ? `€${body.amount.toLocaleString("en-GB")}` : null;
+  await notify(await adminIds(prisma), {
+    kind: "application",
+    title: `${body.name} would like to invest${amount ? ` ${amount}` : ""} ${what}`,
+    body: [body.email, body.message].filter(Boolean).join(" · ").slice(0, 300),
+    href: "/admin",
+  });
+  const admins = ADMIN_NOTIFY_TO
+    ? ADMIN_NOTIFY_TO.split(",").map((e) => e.trim()).filter(Boolean)
+    : (await prisma.member.findMany({ where: { role: "admin", leftAt: null, deletedAt: null, suspended: false }, select: { email: true } })).map((m) => m.email);
+  if (admins.length) {
+    void sendMail(
+      admins,
+      `Investor interest: ${body.name}${amount ? `, ${amount}` : ""}`,
+      {
+        heading: `${body.name} would like to invest ${what}`,
+        paragraphs: [
+          `Email: ${body.email}`,
+          ...(amount ? [`Amount in mind: ${amount}`] : []),
+          ...(body.message ? [`Message: ${body.message}`] : []),
+          "Reply to this email to answer them.",
+        ],
+      },
+      body.email,
+    );
+  }
+  res.status(201).json({ ok: true });
+});
+
 // ---------- About us: the members who chose to be shown ----------
 
 const onAbout = { showOnAbout: true, suspended: false, leftAt: null, deletedAt: null } as const;

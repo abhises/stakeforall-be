@@ -142,6 +142,7 @@ model Member {
   tasksReported     Task[]              @relation("TaskReporter")
   avatar            MemberAvatar?
   passwordTokens    PasswordToken[]
+  blogPosts         BlogPost[]
   expenses          Expense[]           @relation("ExpenseMember")
   expenseDecisions  Expense[]           @relation("ExpenseDecider")
   reviewsReceived   PeerReview[]        @relation("Reviewee")
@@ -172,6 +173,40 @@ model Member {
   signatures        DocumentSignature[]
 
   @@map("members")
+}
+
+/// A post on the public blog. Drafts have no publishedAt.
+model BlogPost {
+  id          String    @id @default(cuid())
+  slug        String    @unique
+  title       String
+  /// One or two sentences for the list.
+  excerpt     String    @default("")
+  /// Plain text: blank lines split paragraphs, "## " starts a heading, "- " a list item.
+  body        String    @default("")
+  category    String
+  /// The big text on the card, e.g. "6m" or "AI".
+  cover       String    @default("")
+  /// Card colour: lime, blue, amber, green, rose or gray.
+  color       String    @default("lime")
+  featured    Boolean   @default(false)
+  authorId    String?
+  author      Member?   @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([publishedAt])
+  @@map("blog_posts")
+}
+
+/// "One email when a sprint ends": newsletter sign-ups from the blog.
+model Subscriber {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  createdAt DateTime @default(now())
+
+  @@map("subscribers")
 }
 
 /// One-time links to set a password: sent on approval ("welcome") and for "forgot password" ("reset").
