@@ -41,8 +41,10 @@ enum MilestoneType {
   working_prototype
 }
 
+/// todo = "Open" and in_progress are on the Tasks tab; done (and missed = dropped) are in the Archive.
 enum TaskStatus {
   todo
+  in_progress
   done
   missed
 }
@@ -148,6 +150,8 @@ model Member {
   approvals         TimeLog[]           @relation("LogApprover")
   tasks             Task[]              @relation("TaskOwner")
   tasksReported     Task[]              @relation("TaskReporter")
+  tasksFinished     Task[]              @relation("TaskDoneBy")
+  taskEvents        TaskEvent[]
   avatar            MemberAvatar?
   passwordTokens    PasswordToken[]
   blogPosts         BlogPost[]
@@ -411,12 +415,35 @@ model Task {
   reporter      Member?    @relation("TaskReporter", fields: [reporterId], references: [id], onDelete: SetNull)
   /// Rough guess of the hours it takes.
   estimateHours Float?
+  /// Details, notes and links; links show up clickable.
+  comment       String     @default("")
   status        TaskStatus @default(todo)
   position      Int        @default(0)
   createdAt     DateTime   @default(now())
+  /// When it went to the Archive (status done or missed), and who did that. Null while open.
+  doneAt        DateTime?
+  doneById      String?
+  doneBy        Member?    @relation("TaskDoneBy", fields: [doneById], references: [id], onDelete: SetNull)
+  events        TaskEvent[]
+  /// Hours logged against this task ("Logged so far").
+  timeLogs      TimeLog[]
 
   @@index([projectId])
   @@map("tasks")
+}
+
+/// A task's history: "created the task", "Status changed to In progress", "Marked done and archived"…
+model TaskEvent {
+  id        String   @id @default(cuid())
+  taskId    String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actorId   String?
+  actor     Member?  @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  text      String
+  createdAt DateTime @default(now())
+
+  @@index([taskId, createdAt])
+  @@map("task_events")
 }
 
 /// The points ledger. Multipliers are snapshotted when logged; only approved rows count.
@@ -431,6 +458,9 @@ model TimeLog {
   date             DateTime  @db.Date
   hours            Float
   note             String
+  /// Optional: the task the hours were spent on.
+  taskId           String?
+  task             Task?     @relation(fields: [taskId], references: [id], onDelete: SetNull)
   skillMultiplier  Float
   tenureMultiplier Float
   points           Float
@@ -441,6 +471,7 @@ model TimeLog {
 
   @@index([projectId, status])
   @@index([memberId, date])
+  @@index([taskId])
   @@map("time_logs")
 }
 

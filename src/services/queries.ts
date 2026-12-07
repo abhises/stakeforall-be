@@ -174,6 +174,14 @@ function healthOf(input: { stage: Project["stage"]; hoursRatio: number; taskRati
   return { score, label };
 }
 
+/** 00:00 UTC on this week's Monday. */
+function mondayUtc() {
+  const d = new Date();
+  d.setUTCHours(0, 0, 0, 0);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d;
+}
+
 export async function projectDetail(db: Db, project: Project, viewerId: string) {
   const twoWeeksAgo = new Date(Date.now() - 14 * 864e5);
   const [memberships, tasks, points, hours, recentHours, votes, lifetime, pending, workLog] = await Promise.all([
@@ -184,7 +192,11 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
     }),
     db.task.findMany({
       where: { projectId: project.id },
-      include: { owner: { select: { id: true, name: true } }, reporter: { select: { id: true, name: true } } },
+      include: {
+        owner: { select: { id: true, name: true } },
+        reporter: { select: { id: true, name: true } },
+        doneBy: { select: { id: true, name: true } },
+      },
       orderBy: [{ position: "asc" }, { createdAt: "asc" }],
     }),
     projectPoints(db, project.id),
@@ -203,11 +215,26 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
     }),
     db.timeLog.findMany({
       where: { projectId: project.id, kind: "hours", status: { in: ["approved", "pending"] } },
-      include: { member: { select: { name: true } } },
+      include: { member: { select: { name: true } }, task: { select: { id: true, title: true } } },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
-      take: 30,
+      take: 100,
     }),
   ]);
+  const [taskHours, weekHours] = await Promise.all([
+    db.timeLog.groupBy({
+      by: ["taskId"],
+      where: { projectId: project.id, taskId: { not: null }, status: { in: ["approved", "pending"] } },
+      _sum: { hours: true },
+    }),
+    // This week = since Monday (UTC).
+    db.timeLog.groupBy({
+      by: ["status"],
+      where: { projectId: project.id, kind: "hours", status: { in: ["approved", "pending"] }, date: { gte: mondayUtc() } },
+      _sum: { hours: true },
+    }),
+  ]);
+  const loggedOn = new Map(taskHours.map((r) => [r.taskId, r._sum.hours ?? 0]));
+  const weekSum = (st: string) => weekHours.find((r) => r.status === st)?._sum.hours ?? 0;
 
   const shares = new Map(sharesOf(points).map((r) => [r.memberId, r]));
   const recentBy = new Map(recentHours.map((r) => [r.memberId, r._sum.hours ?? 0]));
@@ -249,7 +276,11 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
       owner: t.owner,
       reporter: t.reporter,
       estimateHours: t.estimateHours,
+      comment: t.comment,
       createdAt: t.createdAt,
+      doneAt: t.doneAt,
+      doneBy: t.doneBy ?? t.owner,
+      loggedHours: round2(loggedOn.get(t.id) ?? 0),
     })),
     /** What people did: the latest hours on this project, visible to everyone. */
     workLog: workLog.map((l) => ({
@@ -259,8 +290,10 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
       date: l.date,
       hours: l.hours,
       note: l.note,
+      task: l.task,
       pending: l.status === "pending",
     })),
+    hoursThisWeek: { total: round2(weekSum("approved") + weekSum("pending")), pending: round2(weekSum("pending")) },
     tasksDone: doneTasks,
     tasksLocked: project.stage === "vote",
     hoursWorked: round2(hours._sum.hours ?? 0),
