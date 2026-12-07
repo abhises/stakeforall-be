@@ -30,3 +30,13 @@ cd ~/stakeforall && docker compose ps && docker compose logs -f api
 grep SEED_PASSWORD ~/stakeforall/.env.api          # demo account password
 docker exec -t stakeforall-db pg_dump -U stakeforall stakeforall | gzip > backup-$(date +%F).sql.gz
 ```
+
+## Profile pictures in S3
+
+Pictures are stored in the database until `S3_BUCKET` is set. Then the API stores them in that private bucket
+(`avatars/<memberId>`) and streams them out itself, so the bucket stays private.
+
+1. Add to `~/stakeforall/.env.api`: `S3_BUCKET=<bucket>` and `S3_REGION=<region>` (plus `AWS_ACCESS_KEY_ID` /
+   `AWS_SECRET_ACCESS_KEY` if the server has no instance role).
+2. `cd ~/stakeforall && docker compose up -d api`
+3. Move existing pictures once: `docker compose exec api node dist/scripts/avatars-to-s3.js`

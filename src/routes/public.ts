@@ -7,6 +7,7 @@ import { prisma } from "../db.js";
 import { splitProfit } from "../domain/points.js";
 import { initials, logActivity } from "../services/queries.js";
 import { notFound } from "../middleware/errors.js";
+import { loadAvatar } from "../services/imageStore.js";
 
 /** Endpoints for the public website: no login needed. */
 export const publicRouter = Router();
@@ -102,7 +103,8 @@ publicRouter.get("/team", async (_req, res) => {
 });
 
 publicRouter.get("/team/:id/avatar", async (req, res) => {
-  const avatar = await prisma.memberAvatar.findFirst({ where: { memberId: req.params.id, member: onAbout } });
+  const shown = await prisma.member.count({ where: { id: req.params.id, ...onAbout } });
+  const avatar = shown ? await loadAvatar(req.params.id) : null;
   if (!avatar) throw notFound("Picture");
   res.set({ "content-type": avatar.type, "cache-control": "public, max-age=31536000, immutable", "x-content-type-options": "nosniff" });
   res.send(Buffer.from(avatar.data));

@@ -8,6 +8,7 @@ import { prisma } from "../db.js";
 import { levelFromReviews } from "../domain/points.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import { badRequest, notFound } from "../middleware/errors.js";
+import { loadAvatar, removeAvatar, saveAvatar } from "../services/imageStore.js";
 import { activeMonthsOf, avatarUrlOf, getMember, memberCards } from "../services/queries.js";
 
 export const membersRouter = Router();
@@ -166,28 +167,20 @@ membersRouter.put("/me/avatar", express.raw({ type: Object.keys(AVATAR_TYPES), l
   }
   const memberId = me(req).id;
   const now = new Date();
-  await prisma.$transaction([
-    prisma.memberAvatar.upsert({
-      where: { memberId },
-      create: { memberId, data: new Uint8Array(data), type },
-      update: { data: new Uint8Array(data), type },
-    }),
-    prisma.member.update({ where: { id: memberId }, data: { avatarUpdatedAt: now } }),
-  ]);
+  await saveAvatar(memberId, data, type);
+  await prisma.member.update({ where: { id: memberId }, data: { avatarUpdatedAt: now } });
   res.json({ avatarUrl: avatarUrlOf(memberId, now) });
 });
 
 membersRouter.delete("/me/avatar", async (req, res) => {
   const memberId = me(req).id;
-  await prisma.$transaction([
-    prisma.memberAvatar.deleteMany({ where: { memberId } }),
-    prisma.member.update({ where: { id: memberId }, data: { avatarUpdatedAt: null } }),
-  ]);
+  await prisma.member.update({ where: { id: memberId }, data: { avatarUpdatedAt: null } });
+  await removeAvatar(memberId);
   res.status(204).end();
 });
 
 membersRouter.get("/:id/avatar", async (req, res) => {
-  const avatar = await prisma.memberAvatar.findUnique({ where: { memberId: req.params.id } });
+  const avatar = await loadAvatar(req.params.id);
   if (!avatar) throw notFound("Picture");
   // The URL carries ?v=<updatedAt>, so a new picture gets a new URL and this one can be cached.
   res.set({ "content-type": avatar.type, "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" });
