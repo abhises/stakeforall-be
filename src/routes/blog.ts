@@ -4,6 +4,7 @@ import { z } from "zod";
 import { me, requireAdmin } from "../auth.js";
 import { prisma } from "../db.js";
 import { Prisma } from "../generated/prisma/client.js";
+import { cleanJsonLd, cleanPostCss, cleanPostHtml, htmlWords } from "../lib/html.js";
 import { badRequest, conflict, notFound } from "../middleware/errors.js";
 
 export const BLOG_CATEGORIES = ["Sprints", "How it works", "Member stories", "AI & tools"] as const;
@@ -32,6 +33,8 @@ const translationSchema = z.object({
   title: z.string().trim().max(160).default(""),
   excerpt: z.string().trim().max(300).default(""),
   sections: sectionsSchema.default([]),
+  html: z.string().max(500_000).default(""),
+  jsonLd: z.string().max(50_000).default(""),
   seoTitle: z.string().trim().max(160).default(""),
   seoDescription: z.string().trim().max(300).default(""),
 });
@@ -48,7 +51,7 @@ function sectionWords(sections: Section[]) {
   return n;
 }
 /** About 200 words a minute, at least one. */
-const readMinutes = (sections: Section[]) => Math.max(1, Math.round(sectionWords(sections) / 200));
+const readMinutes = (words: number) => Math.max(1, Math.round(words / 200));
 
 const asSections = (v: unknown): Section[] => (Array.isArray(v) ? (v as Section[]) : []);
 const asTranslations = (v: unknown): Record<string, Partial<Translation>> =>
@@ -60,7 +63,9 @@ type PostRow = Prisma.BlogPostGetPayload<{ include: { author: typeof authorSelec
 /** The post in one language: translated fields where they are filled in, English for the rest. */
 function localize(p: PostRow, lang: string) {
   const tr = lang === "en" ? undefined : asTranslations(p.translations)[lang];
-  const sections = tr?.sections?.length ? tr.sections : asSections(p.sections);
+  // A post is either built from sections or written as HTML by hand (the English version decides).
+  const html = p.html.trim() ? tr?.html?.trim() || p.html : "";
+  const sections = html ? [] : tr?.sections?.length ? tr.sections : asSections(p.sections);
   return {
     slug: p.slug,
     title: tr?.title || p.title,
@@ -71,8 +76,12 @@ function localize(p: PostRow, lang: string) {
     featured: p.featured,
     author: p.author?.name ?? "Stakeforall",
     publishedAt: p.publishedAt,
-    readMinutes: readMinutes(sections),
+    readMinutes: readMinutes(html ? htmlWords(html) : sectionWords(sections)),
     sections,
+    html,
+    css: p.css,
+    // Empty in a translation = the website's automatic data in that language (English JSON-LD would have English text).
+    jsonLd: lang === "en" ? p.jsonLd : tr?.jsonLd?.trim() || "",
     seoTitle: tr?.seoTitle || p.seoTitle,
     seoDescription: tr?.seoDescription || p.seoDescription,
   };
@@ -96,7 +105,7 @@ blogPublicRouter.get("/", async (req, res) => {
     categories: BLOG_CATEGORIES,
     posts: posts.map((p) => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { sections, seoTitle, seoDescription, ...card } = localize(p, lang);
+      const { sections, html, css, jsonLd, seoTitle, seoDescription, ...card } = localize(p, lang);
       return card;
     }),
   });
@@ -133,6 +142,9 @@ const postSchema = z.object({
     .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Use lowercase letters, numbers and dashes"),
   excerpt: z.string().trim().max(300).default(""),
   sections: sectionsSchema.default([]),
+  html: z.string().max(500_000).default(""),
+  css: z.string().max(100_000).default(""),
+  jsonLd: z.string().max(50_000).default(""),
   seoTitle: z.string().trim().max(160).default(""),
   seoDescription: z.string().trim().max(300).default(""),
   translations: z.record(z.string().regex(/^[a-z]{2}$/), translationSchema).default({}),
@@ -214,6 +226,9 @@ const full = (p: PostRow) => ({
   title: p.title,
   excerpt: p.excerpt,
   sections: asSections(p.sections),
+  html: p.html,
+  css: p.css,
+  jsonLd: p.jsonLd,
   seoTitle: p.seoTitle,
   seoDescription: p.seoDescription,
   translations: asTranslations(p.translations),
@@ -234,8 +249,21 @@ blogAdminRouter.get("/:id", async (req, res) => {
 });
 
 async function save(id: string | null, body: z.infer<typeof postSchema>, myId: string) {
-  const { published, authorId, translations, sections, ...data } = body;
-  if (JSON.stringify({ sections, translations }).length > 1_000_000) throw badRequest("The post is too long");
+  const { published, authorId, sections, ...data } = body;
+  if (JSON.stringify({ sections, translations: body.translations, html: body.html }).length > 2_000_000) throw badRequest("The post is too long");
+  const jsonLd = (text: string, lang: string) => {
+    try {
+      return cleanJsonLd(text);
+    } catch (e) {
+      throw badRequest(`JSON-LD${lang === "en" ? "" : ` (${lang})`}: ${(e as Error).message}`, "jsonLd");
+    }
+  };
+  data.html = cleanPostHtml(data.html);
+  data.css = cleanPostCss(data.css);
+  data.jsonLd = jsonLd(data.jsonLd, "en");
+  const translations = Object.fromEntries(
+    Object.entries(body.translations).map(([l, t]) => [l, { ...t, html: cleanPostHtml(t.html), jsonLd: jsonLd(t.jsonLd, l) }]),
+  );
   const existing = id ? await prisma.blogPost.findUnique({ where: { id } }) : null;
   if (id && !existing) throw notFound("Post");
   if (authorId && !(await prisma.member.findFirst({ where: { id: authorId, role: "admin", deletedAt: null } }))) {
@@ -243,8 +271,8 @@ async function save(id: string | null, body: z.infer<typeof postSchema>, myId: s
   }
   const fields = {
     ...data,
-    sections: sections as Prisma.InputJsonValue,
     translations: translations as Prisma.InputJsonValue,
+    sections: sections as Prisma.InputJsonValue,
     publishedAt: published ? (existing?.publishedAt ?? new Date()) : null,
     authorId: authorId === undefined ? (existing?.authorId ?? myId) : authorId,
   };

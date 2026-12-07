@@ -187,7 +187,14 @@ model BlogPost {
   /// Search engines; empty = title / excerpt.
   seoTitle       String    @default("")
   seoDescription String    @default("")
-  /// Other languages: { "fi": { title, excerpt, sections, seoTitle, seoDescription } }. Empty fields use English.
+  /// Hand-written page body (admin "Edit HTML by hand"). When set, it is shown instead of the sections.
+  /// Cleaned on save: no scripts, event handlers or javascript: links.
+  html           String    @default("")
+  /// Extra CSS for this post; the website scopes it to the article so it can't restyle the rest of the page.
+  css            String    @default("")
+  /// Structured data for search engines (JSON); empty = an automatic BlogPosting.
+  jsonLd         String    @default("")
+  /// Other languages: { "fi": { title, excerpt, sections, html, jsonLd, seoTitle, seoDescription } }. Empty fields use English.
   translations   Json      @default("{}")
   category       String
   /// The big text on the card, e.g. "6m" or "AI".
