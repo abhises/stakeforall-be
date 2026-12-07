@@ -60,3 +60,19 @@ ADMIN_NOTIFY_TO=hello@stakeforall.com   # optional; default is every admin's ema
 then restart the API (see "By hand"). Emails sent: "we got your application" (applicant), "new application"
 (admins), "welcome, set your password" (on approval), "reset your password" (login page or admin). If an email
 fails, the admin screen shows the one-time link so it can be passed on by hand.
+
+## Languages (fi.stakeforall.com)
+
+The public website is served per language by host: `stakeforall.com` in English, `fi.stakeforall.com` in Finnish
+(stakeforall-fe/src/i18n/config.ts lists the languages). The member area and admin stay English on either host.
+
+One-time setup for a new language host, e.g. Finnish:
+
+1. Namecheap → Advanced DNS: an **A record** `fi` → `13.49.71.156`.
+2. On the server, add the host to the stakeforall.com nginx server blocks (port 80 and 443):
+   `server_name stakeforall.com fi.stakeforall.com;`, then `sudo nginx -t && sudo systemctl reload nginx`.
+3. Add it to the certificate: `sudo certbot --nginx --expand -d stakeforall.com -d www.stakeforall.com -d fi.stakeforall.com`.
+
+The browser calls `/api` on its own host, so CORS needs no change. The web container reads edited texts
+(Admin → Site texts) from `http://api:4000` over the API's Docker network (`stakeforall_default`), so the API
+stack must exist before the web container starts.

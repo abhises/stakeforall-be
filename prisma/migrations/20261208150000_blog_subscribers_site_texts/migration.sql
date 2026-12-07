@@ -4,7 +4,10 @@ CREATE TABLE "blog_posts" (
     "slug" TEXT NOT NULL,
     "title" TEXT NOT NULL,
     "excerpt" TEXT NOT NULL DEFAULT '',
-    "body" TEXT NOT NULL DEFAULT '',
+    "sections" JSONB NOT NULL DEFAULT '[]',
+    "seoTitle" TEXT NOT NULL DEFAULT '',
+    "seoDescription" TEXT NOT NULL DEFAULT '',
+    "translations" JSONB NOT NULL DEFAULT '{}',
     "category" TEXT NOT NULL,
     "cover" TEXT NOT NULL DEFAULT '',
     "color" TEXT NOT NULL DEFAULT 'lime',
@@ -24,6 +27,16 @@ CREATE TABLE "subscribers" (
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "subscribers_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "site_texts" (
+    "key" TEXT NOT NULL,
+    "locale" TEXT NOT NULL,
+    "text" TEXT NOT NULL,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "site_texts_pkey" PRIMARY KEY ("key","locale")
 );
 
 -- CreateIndex

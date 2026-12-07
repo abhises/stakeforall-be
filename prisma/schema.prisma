@@ -177,24 +177,29 @@ model Member {
 
 /// A post on the public blog. Drafts have no publishedAt.
 model BlogPost {
-  id          String    @id @default(cuid())
-  slug        String    @unique
-  title       String
+  id             String    @id @default(cuid())
+  slug           String    @unique
+  title          String
   /// One or two sentences for the list.
-  excerpt     String    @default("")
-  /// Plain text: blank lines split paragraphs, "## " starts a heading, "- " a list item.
-  body        String    @default("")
-  category    String
+  excerpt        String    @default("")
+  /// The article: [{ id, type, data, hidden? }] built in the admin post editor (types in src/routes/blog.ts).
+  sections       Json      @default("[]")
+  /// Search engines; empty = title / excerpt.
+  seoTitle       String    @default("")
+  seoDescription String    @default("")
+  /// Other languages: { "fi": { title, excerpt, sections, seoTitle, seoDescription } }. Empty fields use English.
+  translations   Json      @default("{}")
+  category       String
   /// The big text on the card, e.g. "6m" or "AI".
-  cover       String    @default("")
+  cover          String    @default("")
   /// Card colour: lime, blue, amber, green, rose or gray.
-  color       String    @default("lime")
-  featured    Boolean   @default(false)
-  authorId    String?
-  author      Member?   @relation(fields: [authorId], references: [id], onDelete: SetNull)
-  publishedAt DateTime?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  color          String    @default("lime")
+  featured       Boolean   @default(false)
+  authorId       String?
+  author         Member?   @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  publishedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
   @@index([publishedAt])
   @@map("blog_posts")
@@ -871,4 +876,17 @@ model RolePermission {
 
   @@id([role, permission])
   @@map("role_permissions")
+}
+
+/// Website text edited in Admin → Site texts. `key` is a hash of the English text in the code
+/// (stakeforall-fe/src/i18n/config.ts); no row = the text from the code / translation file is used.
+model SiteText {
+  key       String
+  /// "en", "fi", …
+  locale    String
+  text      String
+  updatedAt DateTime @updatedAt
+
+  @@id([key, locale])
+  @@map("site_texts")
 }
