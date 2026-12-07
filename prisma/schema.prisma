@@ -213,6 +213,8 @@ model Application {
   skills       String[]
   hoursPerWeek String
   idea         String            @default("")
+  /// The startup's website or demo link ("Bring my startup").
+  url          String            @default("")
   status       ApplicationStatus @default(pending)
   createdAt    DateTime          @default(now())
 

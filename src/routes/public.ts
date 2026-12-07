@@ -48,6 +48,14 @@ const applicationSchema = z.object({
   /** No longer asked on the join form; kept optional for older clients. */
   hoursPerWeek: z.enum(["5–10 hours", "10–20 hours", "20–30 hours", "Full-time"]).or(z.literal("")).default(""),
   idea: z.string().trim().max(2000).default(""),
+  /** The startup's website or demo; "example.com" is accepted and stored as https://example.com. */
+  url: z
+    .string()
+    .trim()
+    .max(300)
+    .transform((u) => (u && !/^https?:\/\//i.test(u) ? `https://${u}` : u))
+    .pipe(z.union([z.literal(""), z.url({ protocol: /^https?$/ })]))
+    .default(""),
 });
 
 /** "Join Stakeforall": stored as an application an admin reviews. */
