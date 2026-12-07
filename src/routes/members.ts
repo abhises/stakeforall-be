@@ -26,6 +26,7 @@ membersRouter.get("/", async (req, res) => {
   const q = listSchema.parse(req.query);
   const where: Prisma.MemberWhereInput = {
     leftAt: q.status === "alumni" ? { not: null } : null,
+    deletedAt: null,
     ...(q.skill ? { skills: { some: { skill: q.skill } } } : {}),
     ...(q.language ? { languages: { has: q.language } } : {}),
     ...(q.open === "true" ? { freeHours: { gt: 0 } } : {}),
@@ -39,7 +40,7 @@ membersRouter.get("/", async (req, res) => {
         }
       : {}),
   };
-  const overall = () => prisma.member.count({ where: { leftAt: q.status === "alumni" ? { not: null } : null } });
+  const overall = () => prisma.member.count({ where: { leftAt: q.status === "alumni" ? { not: null } : null, deletedAt: null } });
   if (req.query.limit !== undefined) {
     // The directory: newest members first, one page at a time.
     const pg = pageParams(req.query);

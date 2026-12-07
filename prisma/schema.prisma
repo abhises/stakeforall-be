@@ -122,6 +122,9 @@ model Member {
   baseActiveMonths Int        @default(0)
   joinedAt         DateTime   @default(now())
   leftAt           DateTime?
+  /// Set when an admin deletes a member who has history: personal data is wiped, the row stays
+  /// so past hours and votes still add up. Hidden everywhere and can't log in.
+  deletedAt        DateTime?
   /// Suspended members can't log in. Their points stay.
   suspended        Boolean    @default(false)
   /// For partner impact reports (anonymised): unemployed when joining, and when they found paid work.
@@ -138,6 +141,7 @@ model Member {
   tasks             Task[]              @relation("TaskOwner")
   tasksReported     Task[]              @relation("TaskReporter")
   avatar            MemberAvatar?
+  passwordTokens    PasswordToken[]
   expenses          Expense[]           @relation("ExpenseMember")
   expenseDecisions  Expense[]           @relation("ExpenseDecider")
   reviewsReceived   PeerReview[]        @relation("Reviewee")
@@ -168,6 +172,22 @@ model Member {
   signatures        DocumentSignature[]
 
   @@map("members")
+}
+
+/// One-time links to set a password: sent on approval ("welcome") and for "forgot password" ("reset").
+/// Only a hash of the token is stored.
+model PasswordToken {
+  id        String    @id @default(cuid())
+  memberId  String
+  member    Member    @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  purpose   String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([memberId])
+  @@map("password_tokens")
 }
 
 /// A member's profile picture, kept apart so member queries don't load image bytes.

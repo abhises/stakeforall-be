@@ -1,16 +1,20 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { Router } from "express";
 import { disconnectMember } from "../realtime.js";
 import { notify, teamIds } from "../services/notifications.js";
 import { z } from "zod";
 import { page, pageOf, pageParams, skipTake } from "../services/paging.js";
-import { hashPassword, me, requireAdmin } from "../auth.js";
+import { me, requireAdmin } from "../auth.js";
 import { MilestoneType, RULES } from "../config/rules.js";
 import { prisma } from "../db.js";
 import { badRequest, conflict, notFound } from "../middleware/errors.js";
 import { PERMISSIONS, ROLES, permissionMatrix, requirePermission } from "../services/permissions.js";
 import { activeProjectsOf, getProject, logActivity, memberCards, projectDetail } from "../services/queries.js";
 import { serializable } from "./projects.js";
+import { removeAvatar } from "../services/imageStore.js";
+import { sendMail } from "../services/mailer.js";
+import { createPasswordLink } from "../services/passwordTokens.js";
+import { Prisma } from "../generated/prisma/client.js";
 
 /** The admin area. Each action checks its permission (admins have all of them). */
 export const adminRouter = Router();
@@ -95,6 +99,7 @@ adminRouter.get("/members", async (req, res) => {
   const pg = pageParams(req.query);
   const where = {
     leftAt: null,
+    deletedAt: null,
     ...(q.q
       ? { OR: [{ name: { contains: q.q, mode: "insensitive" as const } }, { skills: { some: { skill: { contains: q.q, mode: "insensitive" as const } } } }] }
       : {}),
@@ -141,6 +146,65 @@ adminRouter.patch("/members/:id", async (req, res) => {
   res.status(204).end();
 });
 
+/** Emails a member a fresh link to set their password (lost password, never got the welcome email). */
+adminRouter.post("/members/:id/password-link", async (req, res) => {
+  await requirePermission(prisma, me(req), "manage_members");
+  const target = await prisma.member.findUnique({ where: { id: req.params.id } });
+  if (!target || target.deletedAt) throw notFound("Member");
+  res.json(await mailPasswordLink(target, "reset"));
+});
+
+/**
+ * Deletes a member. Someone with no history is removed completely. Someone who logged hours,
+ * voted or pitched keeps an anonymous row ("Deleted member") so the startups' numbers still add up;
+ * their name, email, profile, picture and logins are wiped, and the email can apply again.
+ */
+adminRouter.delete("/members/:id", async (req, res) => {
+  const viewer = me(req);
+  await requirePermission(prisma, viewer, "manage_members");
+  if (req.params.id === viewer.id) throw badRequest("You can't delete yourself");
+  const target = await prisma.member.findUnique({ where: { id: req.params.id } });
+  if (!target || target.deletedAt) throw notFound("Member");
+  if (target.role === "admin" && viewer.role !== "admin") throw badRequest("Only admins can delete another admin");
+
+  await removeAvatar(target.id).catch(() => undefined);
+  let mode: "removed" | "anonymised" = "removed";
+  try {
+    await prisma.member.delete({ where: { id: target.id } });
+  } catch (e) {
+    if (!(e instanceof Prisma.PrismaClientKnownRequestError && (e.code === "P2003" || e.code === "P2014"))) throw e;
+    mode = "anonymised";
+    const now = new Date();
+    await prisma.$transaction([
+      prisma.session.deleteMany({ where: { memberId: target.id } }),
+      prisma.passwordToken.deleteMany({ where: { memberId: target.id } }),
+      prisma.memberSkill.deleteMany({ where: { memberId: target.id } }),
+      prisma.member.update({
+        where: { id: target.id },
+        data: {
+          name: "Deleted member",
+          email: `deleted-${target.id}@deleted.invalid`,
+          passwordHash: "!deleted",
+          role: "member",
+          headline: "",
+          bio: "",
+          funTitle: "",
+          linkedinUrl: "",
+          showOnAbout: false,
+          avatarUpdatedAt: null,
+          languages: [],
+          freeHours: 0,
+          monthlyReport: false,
+          leftAt: target.leftAt ?? now,
+          deletedAt: now,
+        },
+      }),
+    ]);
+  }
+  disconnectMember(target.id);
+  res.json({ mode });
+});
+
 // ---------- applications ----------
 
 adminRouter.get("/applications", async (req, res) => {
@@ -162,9 +226,35 @@ async function pendingApplication(id: string) {
   return app;
 }
 
+/** Emails the member a one-time link to set their password. Returns the link only if the email failed. */
+async function mailPasswordLink(member: { id: string; name: string; email: string }, kind: "welcome" | "reset") {
+  const link = await createPasswordLink(prisma, member.id, kind);
+  const first = member.name.split(" ")[0];
+  const sent = await sendMail(
+    member.email,
+    kind === "welcome" ? "Welcome to Stakeforall: set your password" : "Set a new Stakeforall password",
+    kind === "welcome"
+      ? {
+          heading: `Welcome to Stakeforall, ${first}!`,
+          paragraphs: [
+            "Your application was approved. You're now a member.",
+            "Click the button to set your password. Then log in with this email address to see the startups, add your skills and log your hours.",
+            `The link works once and expires in ${link.validHours / 24} days.`,
+          ],
+          button: { label: "Set my password", url: link.url },
+        }
+      : {
+          heading: "Set a new password",
+          paragraphs: [`Hi ${first}, an admin sent you a link to set a new Stakeforall password.`, `The link works once and expires in ${link.validHours} hours.`],
+          button: { label: "Choose a new password", url: link.url },
+        },
+  );
+  return { emailSent: sent, setupUrl: sent ? null : link.url };
+}
+
 /**
- * Approving creates the member with a one-time password the admin passes on.
- * It is returned once and never stored in plain text.
+ * Approving creates the member and emails them a link to set their own password.
+ * If the email can't be sent, the link is returned once so the admin can pass it on.
  */
 adminRouter.post("/applications/:id/approve", async (req, res) => {
   await requirePermission(prisma, me(req), "approve_applications");
@@ -172,13 +262,13 @@ adminRouter.post("/applications/:id/approve", async (req, res) => {
   if (await prisma.member.findUnique({ where: { email: app.email } })) {
     throw conflict("A member with this email already exists");
   }
-  const tempPassword = randomBytes(9).toString("base64url");
   const member = await prisma.$transaction(async (tx) => {
     const created = await tx.member.create({
       data: {
         name: app.name,
         email: app.email,
-        passwordHash: await hashPassword(tempPassword),
+        // No password until they use the welcome link ("!" never matches a real hash).
+        passwordHash: "!unset",
         freeHours: app.hoursPerWeek.startsWith("10") ? 10 : app.hoursPerWeek.startsWith("20") || app.hoursPerWeek === "Full-time" ? 20 : 5,
         skills: { create: app.skills.map((skill) => ({ skill })) },
       },
@@ -193,7 +283,7 @@ adminRouter.post("/applications/:id/approve", async (req, res) => {
     });
     return created;
   });
-  res.json({ memberId: member.id, email: member.email, tempPassword });
+  res.json({ memberId: member.id, email: member.email, ...(await mailPasswordLink(member, "welcome")) });
 });
 
 adminRouter.post("/applications/:id/decline", async (req, res) => {

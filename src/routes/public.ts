@@ -8,6 +8,7 @@ import { splitProfit } from "../domain/points.js";
 import { initials, logActivity } from "../services/queries.js";
 import { notFound } from "../middleware/errors.js";
 import { loadAvatar } from "../services/imageStore.js";
+import { ADMIN_NOTIFY_TO, APP_URL, sendMail } from "../services/mailer.js";
 
 /** Endpoints for the public website: no login needed. */
 export const publicRouter = Router();
@@ -85,12 +86,48 @@ publicRouter.post("/applications", applyLimiter, async (req, res) => {
     body: body.kind === "startup" ? body.idea.slice(0, 160) : body.skills.join(", ") || null,
     href: "/admin/applications",
   });
+  // Emails go out in the background: they never fail or slow down the form.
+  void mailApplication(application);
   res.status(201).json({ id: application.id, status: application.status });
 });
 
+/** "We got it" to the applicant, and "new application" to the admins. */
+async function mailApplication(a: { kind: string; name: string; email: string; skills: string[]; idea: string; url: string }) {
+  const first = a.name.split(" ")[0];
+  await sendMail(a.email, "We got your application to Stakeforall", {
+    heading: `Thanks, ${first}!`,
+    paragraphs: [
+      a.kind === "startup"
+        ? "We got your application to bring your startup to Stakeforall. An admin will look at it soon."
+        : "We got your application to join Stakeforall. An admin will look at it soon.",
+      "When you're approved, you'll get an email with a link to set your password and log in.",
+      "Questions? Just reply to this email.",
+    ],
+  });
+  const admins = ADMIN_NOTIFY_TO
+    ? ADMIN_NOTIFY_TO.split(",").map((e) => e.trim()).filter(Boolean)
+    : (await prisma.member.findMany({ where: { role: "admin", leftAt: null, deletedAt: null, suspended: false }, select: { email: true } })).map((m) => m.email);
+  if (admins.length === 0) return;
+  await sendMail(
+    admins,
+    a.kind === "startup" ? `New startup application: ${a.name}` : `New member application: ${a.name}`,
+    {
+      heading: a.kind === "startup" ? `${a.name} wants to bring a startup` : `${a.name} wants to join`,
+      paragraphs: [
+        `Email: ${a.email}`,
+        ...(a.skills.length ? [`${a.kind === "startup" ? "Skills needed" : "Skills"}: ${a.skills.join(", ")}`] : []),
+        ...(a.idea ? [`${a.kind === "startup" ? "About the startup" : "Comments"}: ${a.idea}`] : []),
+        ...(a.url ? [`Website: ${a.url}`] : []),
+      ],
+      button: { label: "Review applications", url: `${APP_URL}/admin/applications` },
+    },
+    a.email,
+  );
+}
+
 // ---------- About us: the members who chose to be shown ----------
 
-const onAbout = { showOnAbout: true, suspended: false, leftAt: null } as const;
+const onAbout = { showOnAbout: true, suspended: false, leftAt: null, deletedAt: null } as const;
 
 publicRouter.get("/team", async (_req, res) => {
   const members = await prisma.member.findMany({

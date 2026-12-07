@@ -77,7 +77,7 @@ export async function teamIds(db: Db, projectId: string) {
 
 /** Active admins, for things only admins act on (applications, proofs, seat requests). */
 export async function adminIds(db: Db) {
-  const rows = await db.member.findMany({ where: { role: "admin", leftAt: null, suspended: false }, select: { id: true } });
+  const rows = await db.member.findMany({ where: { role: "admin", leftAt: null, deletedAt: null, suspended: false }, select: { id: true } });
   return rows.map((r) => r.id);
 }
 

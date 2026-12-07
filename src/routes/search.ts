@@ -34,7 +34,7 @@ searchRouter.get("/", async (req, res) => {
   const [members, startups, pitches, documents, proposals, help, events, offers, tools] = await Promise.all([
     want("members")
       ? prisma.member.findMany({
-          where: { leftAt: null, suspended: false, OR: [{ name: has }, { headline: has }, { skills: { some: { skill: has } } }, { languages: { has: q } }] },
+          where: { leftAt: null, deletedAt: null, suspended: false, OR: [{ name: has }, { headline: has }, { skills: { some: { skill: has } } }, { languages: { has: q } }] },
           include: { skills: true },
           take,
         })

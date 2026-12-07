@@ -41,3 +41,22 @@ Pictures are stored in the database until `S3_BUCKET` is set. Then the API store
 2. `cd ~/stakeforall && export $(grep ^API_TAG= .env.tag) && docker compose up -d --force-recreate api`
    (compose needs `API_TAG`, the live image tag; without it it looks for `stakeforall-be:latest` and fails)
 3. Move existing pictures once: `docker compose exec api node dist/scripts/avatars-to-s3.js`
+
+## Email
+
+Without `SMTP_HOST` the API prints emails to its log instead of sending them. To send them (Namecheap Private Email):
+add to `~/stakeforall/.env.api`
+
+```
+SMTP_HOST=mail.privateemail.com
+SMTP_PORT=465
+SMTP_USER=hello@stakeforall.com
+SMTP_PASS=<mailbox password>
+MAIL_FROM="Stakeforall <hello@stakeforall.com>"
+APP_URL=https://stakeforall.com
+ADMIN_NOTIFY_TO=hello@stakeforall.com   # optional; default is every admin's email
+```
+
+then restart the API (see "By hand"). Emails sent: "we got your application" (applicant), "new application"
+(admins), "welcome, set your password" (on approval), "reset your password" (login page or admin). If an email
+fails, the admin screen shows the one-time link so it can be passed on by hand.

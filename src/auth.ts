@@ -72,7 +72,7 @@ export async function memberFromCookieHeader(header: string | undefined): Promis
   const token = tokenFromCookieHeader(header);
   if (!token) return null;
   const session = await prisma.session.findUnique({ where: { id: tokenId(token) }, include: { member: true } });
-  if (session && session.expiresAt > new Date() && !session.member.leftAt && !session.member.suspended) return session.member;
+  if (session && session.expiresAt > new Date() && !session.member.leftAt && !session.member.deletedAt && !session.member.suspended) return session.member;
   return null;
 }
 
