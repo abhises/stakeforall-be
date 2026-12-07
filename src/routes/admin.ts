@@ -10,7 +10,7 @@ import { MilestoneType, RULES } from "../config/rules.js";
 import { prisma } from "../db.js";
 import { badRequest, conflict, notFound } from "../middleware/errors.js";
 import { PERMISSIONS, ROLES, permissionMatrix, requirePermission } from "../services/permissions.js";
-import { activeProjectsOf, getProject, logActivity, memberCards, projectDetail } from "../services/queries.js";
+import { activeProjectsOf, getProject, getSetting, logActivity, memberCards, projectDetail } from "../services/queries.js";
 import { serializable } from "./projects.js";
 import { removeAvatar } from "../services/imageStore.js";
 import { sendMail } from "../services/mailer.js";
@@ -22,6 +22,29 @@ export const adminRouter = Router();
 
 /** Shared budget a startup gets when an admin confirms its first milestone. */
 export const MILESTONE_BUDGET_CENTS = 150000;
+
+// ---------- settings ----------
+
+/** discord.gg/abc or discord.com/invite/abc (https added if missing); empty clears it. */
+const discordInviteSchema = z.object({
+  discordInvite: z
+    .string()
+    .trim()
+    .transform((v) => (v && !/^https?:\/\//i.test(v) ? `https://${v}` : v))
+    .refine((v) => v === "" || /^https:\/\/(discord\.gg|(www\.)?discord\.com\/invite)\/[\w-]{2,40}\/?$/i.test(v), {
+      message: "Paste an invite link like https://discord.gg/AbC123",
+    }),
+});
+
+adminRouter.get("/settings", requireAdmin, async (_req, res) => {
+  res.json({ discordInvite: await getSetting(prisma, "discordInvite") });
+});
+
+adminRouter.put("/settings", requireAdmin, async (req, res) => {
+  const { discordInvite } = discordInviteSchema.parse(req.body);
+  await prisma.setting.upsert({ where: { key: "discordInvite" }, create: { key: "discordInvite", value: discordInvite }, update: { value: discordInvite } });
+  res.json({ discordInvite });
+});
 
 // ---------- overview ----------
 

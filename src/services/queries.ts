@@ -174,6 +174,11 @@ function healthOf(input: { stage: Project["stage"]; hoursRatio: number; taskRati
   return { score, label };
 }
 
+/** A site-wide setting ("" when not set). */
+export async function getSetting(db: Db, key: string) {
+  return (await db.setting.findUnique({ where: { key } }))?.value ?? "";
+}
+
 /** 00:00 UTC on this week's Monday. */
 function mondayUtc() {
   const d = new Date();
@@ -233,6 +238,7 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
       _sum: { hours: true },
     }),
   ]);
+  const discordInvite = await getSetting(db, "discordInvite");
   const loggedOn = new Map(taskHours.map((r) => [r.taskId, r._sum.hours ?? 0]));
   const weekSum = (st: string) => weekHours.find((r) => r.status === st)?._sum.hours ?? 0;
 
@@ -293,6 +299,8 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
       task: l.task,
       pending: l.status === "pending",
     })),
+    /** Invite to the community Discord server; startup channels inside it are private. */
+    discordInvite,
     hoursThisWeek: { total: round2(weekSum("approved") + weekSum("pending")), pending: round2(weekSum("pending")) },
     tasksDone: doneTasks,
     tasksLocked: project.stage === "vote",

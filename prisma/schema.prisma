@@ -973,3 +973,12 @@ model SiteText {
   @@id([key, locale])
   @@map("site_texts")
 }
+
+/// Site-wide settings an admin can change, e.g. "discordInvite".
+model Setting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+
+  @@map("settings")
+}
