@@ -1,4 +1,4 @@
-import { Router } from "express";
+import express, { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { me, requireAdmin } from "../auth.js";
@@ -73,6 +73,7 @@ function localize(p: PostRow, lang: string) {
     category: p.category,
     cover: p.cover,
     color: p.color,
+    coverImage: p.coverImage,
     featured: p.featured,
     author: p.author?.name ?? "Stakeforall",
     publishedAt: p.publishedAt,
@@ -117,6 +118,14 @@ blogPublicRouter.get("/:slug", async (req, res) => {
   res.json(localize(post, langOf(req.query.lang)));
 });
 
+/** A picture from the post editor's image library. The URL never changes, so browsers keep it for a year. */
+blogPublicRouter.get("/images/:id", async (req, res) => {
+  const img = await prisma.blogImage.findUnique({ where: { id: req.params.id }, select: { data: true, type: true } });
+  if (!img) throw notFound("Picture");
+  res.set({ "content-type": img.type, "cache-control": "public, max-age=31536000, immutable", "x-content-type-options": "nosniff" });
+  res.send(Buffer.from(img.data));
+});
+
 const subscribeLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10, standardHeaders: "draft-8", legacyHeaders: false });
 
 /** "One email when a sprint ends." Only stored: nothing is sent on sign-up. */
@@ -129,7 +138,7 @@ blogPublicRouter.post("/subscribe", subscribeLimiter, async (req, res) => {
 // ---------- admin ----------
 
 export const blogAdminRouter = Router();
-blogAdminRouter.use(requireAdmin);
+blogAdminRouter.use(requireAdmin, express.json({ limit: "3mb" }));
 
 const postSchema = z.object({
   title: z.string().trim().min(1, "Title is required").max(160),
@@ -151,6 +160,14 @@ const postSchema = z.object({
   category: z.enum(BLOG_CATEGORIES),
   cover: z.string().trim().max(4).default(""),
   color: z.enum(BLOG_COLORS).default("lime"),
+  coverImage: z
+    .string()
+    .trim()
+    .max(500)
+    .regex(/^(https:\/\/|\/(?!\/))/, "Use an uploaded picture or an https:// address")
+    .nullable()
+    .default(null)
+    .transform((v) => v || null),
   featured: z.boolean().default(false),
   published: z.boolean().default(false),
   authorId: z.string().nullable().optional(),
@@ -164,6 +181,73 @@ const authors = () =>
 blogAdminRouter.get("/meta", async (_req, res) => {
   const [list, subscribers] = await Promise.all([authors(), prisma.subscriber.count()]);
   res.json({ categories: BLOG_CATEGORIES, colors: BLOG_COLORS, authors: list, subscribers });
+});
+
+// ---------- image library ----------
+
+const IMAGE_TYPES: Record<string, (b: Buffer) => boolean> = {
+  "image/jpeg": (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  "image/png": (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  "image/webp": (b) => b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP",
+  "image/gif": (b) => b.subarray(0, 4).toString("latin1") === "GIF8",
+};
+const imageUrl = (id: string) => `/api/public/blog/images/${id}`;
+const imageSelect = { id: true, name: true, alt: true, type: true, size: true, width: true, height: true, createdAt: true } as const;
+type ImageRow = Prisma.BlogImageGetPayload<{ select: typeof imageSelect }>;
+const imageOut = (i: ImageRow) => ({ ...i, url: imageUrl(i.id) });
+const headerText = (v: unknown, max: number) => {
+  try {
+    return decodeURIComponent(String(v ?? "")).trim().slice(0, max);
+  } catch {
+    return "";
+  }
+};
+const headerInt = (v: unknown) => Math.max(0, Math.min(20_000, Number.parseInt(String(v ?? "0"), 10) || 0));
+
+/** The library, newest first, with a name search. */
+blogAdminRouter.get("/images", async (req, res) => {
+  const { page, q } = z.object({ page: z.coerce.number().int().min(1).default(1), q: z.string().trim().max(100).default("") }).parse(req.query);
+  const where: Prisma.BlogImageWhereInput = q ? { OR: [{ name: { contains: q, mode: "insensitive" } }, { alt: { contains: q, mode: "insensitive" } }] } : {};
+  const pageSize = 40;
+  const [rows, total] = await Promise.all([
+    prisma.blogImage.findMany({ where, select: imageSelect, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize }),
+    prisma.blogImage.count({ where }),
+  ]);
+  res.json({ page, pageSize, total, items: rows.map(imageOut) });
+});
+
+/** Upload: the image as the raw body (the browser resizes it first); name, alt, width and height in x- headers. */
+blogAdminRouter.post("/images", express.raw({ type: Object.keys(IMAGE_TYPES), limit: "4mb" }), async (req, res) => {
+  const type = (req.headers["content-type"] ?? "").split(";")[0]!.trim();
+  const data = req.body as unknown;
+  if (!Buffer.isBuffer(data) || data.length === 0 || !IMAGE_TYPES[type]?.(data)) throw badRequest("Upload a JPEG, PNG, WebP or GIF image");
+  const img = await prisma.blogImage.create({
+    data: {
+      data: new Uint8Array(data),
+      type,
+      size: data.length,
+      name: headerText(req.headers["x-file-name"], 200),
+      alt: headerText(req.headers["x-alt"], 300),
+      width: headerInt(req.headers["x-width"]),
+      height: headerInt(req.headers["x-height"]),
+    },
+    select: imageSelect,
+  });
+  res.status(201).json(imageOut(img));
+});
+
+/** Change the default description for screen readers. */
+blogAdminRouter.patch("/images/:id", async (req, res) => {
+  const { alt } = z.object({ alt: z.string().trim().max(300) }).parse(req.body);
+  const found = await prisma.blogImage.findUnique({ where: { id: req.params.id }, select: { id: true } });
+  if (!found) throw notFound("Picture");
+  res.json(imageOut(await prisma.blogImage.update({ where: { id: req.params.id }, data: { alt }, select: imageSelect })));
+});
+
+/** Delete from the library. Posts that still use it show no picture there. */
+blogAdminRouter.delete("/images/:id", async (req, res) => {
+  await prisma.blogImage.deleteMany({ where: { id: req.params.id } });
+  res.status(204).end();
 });
 
 const listQuery = z.object({
@@ -203,6 +287,7 @@ blogAdminRouter.get("/", async (req, res) => {
       category: p.category,
       cover: p.cover,
       color: p.color,
+      coverImage: p.coverImage,
       featured: p.featured,
       published: !!p.publishedAt,
       publishedAt: p.publishedAt,
@@ -235,6 +320,7 @@ const full = (p: PostRow) => ({
   category: p.category,
   cover: p.cover,
   color: p.color,
+  coverImage: p.coverImage,
   featured: p.featured,
   published: !!p.publishedAt,
   publishedAt: p.publishedAt,

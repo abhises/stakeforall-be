@@ -1,4 +1,4 @@
-import { Router } from "express";
+import express, { Router } from "express";
 import { z } from "zod";
 import { requireAdmin } from "../auth.js";
 import { prisma } from "../db.js";
@@ -20,7 +20,7 @@ textsPublicRouter.get("/", async (_req, res) => {
 
 /** Admin → Site texts. */
 export const textsAdminRouter = Router();
-textsAdminRouter.use(requireAdmin);
+textsAdminRouter.use(requireAdmin, express.json({ limit: "1mb" }));
 
 textsAdminRouter.get("/", async (_req, res) => {
   res.json({ data: await allTexts() });

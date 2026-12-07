@@ -128,6 +128,7 @@ export async function memberCards(db: Db, members: MemberWithSkills[]) {
       roleLabel,
       leadOn: leads,
       languages: m.languages,
+      languageLevels: (m.languageLevels ?? {}) as Record<string, string>,
       freeHours: m.freeHours,
       skills: m.skills
         .map((s) => ({ skill: s.skill, level: s.level, multiplier: skillMultiplier(s.level) }))

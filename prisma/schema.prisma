@@ -116,6 +116,8 @@ model Member {
   /// When the profile picture last changed (null = no picture). The image lives in member_avatars.
   avatarUpdatedAt  DateTime?
   languages        String[]
+  /// How well the member speaks each of `languages`: { "Dutch": "native" }. Levels in src/routes/members.ts.
+  languageLevels   Json     @default("{}")
   /// Hours a week the member has free for new work.
   freeHours        Int        @default(5)
   /// Active months carried in from before the time log. Tenure = this + logged months with 5+ h a week.
@@ -201,6 +203,8 @@ model BlogPost {
   cover          String    @default("")
   /// Card colour: lime, blue, amber, green, rose or gray.
   color          String    @default("lime")
+  /// Optional picture for the card and the top of the post, e.g. /api/public/blog/images/<id>. Null = the coloured card.
+  coverImage     String?
   featured       Boolean   @default(false)
   authorId       String?
   author         Member?   @relation(fields: [authorId], references: [id], onDelete: SetNull)
@@ -210,6 +214,25 @@ model BlogPost {
 
   @@index([publishedAt])
   @@map("blog_posts")
+}
+
+/// Pictures uploaded in the admin post editor (cover images, Image sections, HTML). Resized in the browser before
+/// upload and served by GET /api/public/blog/images/<id>.
+model BlogImage {
+  id        String   @id @default(cuid())
+  /// The uploaded file's name, for finding it in the library.
+  name      String   @default("")
+  /// Default description for screen readers when it is picked.
+  alt       String   @default("")
+  type      String
+  size      Int
+  width     Int      @default(0)
+  height    Int      @default(0)
+  data      Bytes
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("blog_images")
 }
 
 /// "One email when a sprint ends": newsletter sign-ups from the blog.

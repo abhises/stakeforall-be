@@ -118,6 +118,9 @@ membersRouter.get("/:id", async (req, res) => {
   res.json({ ...card, kudos });
 });
 
+/** How well a member speaks a language, best first. */
+export const LANGUAGE_LEVELS = ["native", "fluent", "professional", "conversational", "basic"] as const;
+
 const profileSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
   headline: z.string().trim().max(120).optional(),
@@ -131,15 +134,24 @@ const profileSchema = z.object({
     .optional(),
   showOnAbout: z.boolean().optional(),
   freeHours: z.number().int().min(0).max(60).optional(),
-  languages: z.array(z.string().trim().min(1).max(40)).max(8).optional(),
+  /** Each language with how well the member speaks it; stored as the name list (for the directory filter) plus levels. */
+  languages: z
+    .array(z.object({ name: z.string().trim().min(1).max(40), level: z.enum(LANGUAGE_LEVELS) }))
+    .max(8)
+    .optional(),
   /** The full list of the member's skills. New ones start at "starter"; existing levels are kept. */
   skills: z.array(z.enum(SKILL_NAMES as [string, ...string[]])).min(1).max(12).optional(),
 });
 
 /** Members keep their own profile up to date: name, headline, about, free hours, languages and skills. */
 membersRouter.patch("/me", async (req, res) => {
-  const { skills, ...body } = profileSchema.parse(req.body);
+  const { skills, languages, ...rest } = profileSchema.parse(req.body);
   const memberId = me(req).id;
+  // One entry per language, whatever the capitals: the last one wins.
+  const langs = languages && [...new Map(languages.map((l) => [l.name.toLowerCase(), l])).values()];
+  const body = langs
+    ? { ...rest, languages: langs.map((l) => l.name), languageLevels: Object.fromEntries(langs.map((l) => [l.name, l.level])) }
+    : rest;
   await prisma.$transaction(async (tx) => {
     await tx.member.update({ where: { id: memberId }, data: body });
     if (skills) {

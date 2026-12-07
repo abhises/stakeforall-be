@@ -193,6 +193,7 @@ adminRouter.delete("/members/:id", async (req, res) => {
           showOnAbout: false,
           avatarUpdatedAt: null,
           languages: [],
+          languageLevels: {},
           freeHours: 0,
           monthlyReport: false,
           leftAt: target.leftAt ?? now,

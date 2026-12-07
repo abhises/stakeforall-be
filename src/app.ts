@@ -26,7 +26,9 @@ export function createApp() {
   app.set("trust proxy", process.env.TRUST_PROXY === "true");
   // The web app sends the session cookie, so CORS must allow credentials from known origins only.
   app.use(cors({ origin: (process.env.CORS_ORIGIN ?? "http://localhost:3000").split(","), credentials: true }));
-  app.use(express.json({ limit: "100kb" }));
+  // Small JSON bodies everywhere, except the blog and site-text admin, which take larger ones after the admin check.
+  const json = express.json({ limit: "100kb" });
+  app.use((req, res, next) => (/^\/api\/admin\/(blog|texts)(\/|$)/.test(req.path) ? next() : json(req, res, next)));
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
