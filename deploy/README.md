@@ -38,5 +38,6 @@ Pictures are stored in the database until `S3_BUCKET` is set. Then the API store
 
 1. Add to `~/stakeforall/.env.api`: `S3_BUCKET=<bucket>` and `S3_REGION=<region>` (plus `AWS_ACCESS_KEY_ID` /
    `AWS_SECRET_ACCESS_KEY` if the server has no instance role).
-2. `cd ~/stakeforall && docker compose up -d api`
+2. `cd ~/stakeforall && export $(grep ^API_TAG= .env.tag) && docker compose up -d --force-recreate api`
+   (compose needs `API_TAG`, the live image tag; without it it looks for `stakeforall-be:latest` and fails)
 3. Move existing pictures once: `docker compose exec api node dist/scripts/avatars-to-s3.js`
