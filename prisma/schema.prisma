@@ -114,6 +114,8 @@ model Member {
   /// A self-picked title for the About us page, e.g. "Chief bug whisperer".
   funTitle         String     @default("")
   linkedinUrl      String     @default("")
+  /// Discord username, so admins can add the member to startup channels ("Request Access" on a startup page).
+  discordUsername  String     @default("")
   /// Opt-in: show name, fun title, picture and LinkedIn on the public About us page.
   showOnAbout      Boolean    @default(false)
   /// When the profile picture last changed (null = no picture). The image lives in member_avatars.
@@ -140,6 +142,7 @@ model Member {
 
   skills            MemberSkill[]
   sessions          Session[]
+  channelRequests   ChannelRequest[]
   memberships       ProjectMembership[]
   timeLogs          TimeLog[]           @relation("LogMember")
   approvals         TimeLog[]           @relation("LogApprover")
@@ -342,6 +345,7 @@ model Project {
   investorCodeHash     String?
 
   memberships       ProjectMembership[]
+  channelRequests   ChannelRequest[]
   tasks             Task[]
   timeLogs          TimeLog[]
   expenses          Expense[]
@@ -361,6 +365,21 @@ model Project {
 }
 
 /// Who is on which startup. leftAt = null means active.
+/// "Request Access" to a startup's Discord channel: admins and the lead are notified; one request per member and startup.
+model ChannelRequest {
+  projectId       String
+  project         Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  memberId        String
+  member          Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  /// The Discord username given with the request.
+  discordUsername String
+  createdAt       DateTime @default(now())
+
+  @@id([projectId, memberId])
+  @@index([memberId])
+  @@map("channel_requests")
+}
+
 model ProjectMembership {
   id          String    @id @default(cuid())
   projectId   String

@@ -8,7 +8,7 @@ import { calculatePoints, memberPayout, round2 } from "../domain/points.js";
 import { Prisma, type Member, type Project } from "../generated/prisma/client.js";
 import { HttpError, badRequest, conflict, notFound } from "../middleware/errors.js";
 import { can, requirePermission, type Permission } from "../services/permissions.js";
-import { leadIds, notify, teamIds } from "../services/notifications.js";
+import { adminIds, leadIds, notify, teamIds } from "../services/notifications.js";
 
 const eur = (c: number) => `€${(c / 100).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 import {
@@ -84,6 +84,46 @@ projectsRouter.get("/", async (req, res) => {
 projectsRouter.get("/:slug", async (req, res) => {
   const project = await getProject(prisma, req.params.slug);
   res.json(await projectDetail(prisma, project, me(req).id));
+});
+
+// ---------- Discord channel ----------
+
+/** Discord usernames: 2–32 of a–z, 0–9, "_" and "." (older ones may have capitals or a #1234 tag). */
+const discordUsername = z
+  .string()
+  .trim()
+  .min(2, "Enter your Discord username")
+  .max(37)
+  .regex(/^[\w.]{2,32}(#\d{4})?$/, "That doesn't look like a Discord username (letters, numbers, _ and .)");
+
+/**
+ * "Request Access" to the startup's Discord channel: saves the member's Discord username on their profile and
+ * notifies admins and the startup's lead, who add them in Discord. Asking again doesn't notify anyone twice.
+ */
+projectsRouter.post("/:slug/channel-request", async (req, res) => {
+  const { discordUsername: username } = z.object({ discordUsername: discordUsername }).parse(req.body);
+  const member = me(req);
+  const project = await getProject(prisma, req.params.slug);
+  const key = { projectId_memberId: { projectId: project.id, memberId: member.id } };
+  const earlier = await prisma.channelRequest.findUnique({ where: key });
+  await prisma.$transaction([
+    prisma.member.update({ where: { id: member.id }, data: { discordUsername: username } }),
+    prisma.channelRequest.upsert({
+      where: key,
+      create: { projectId: project.id, memberId: member.id, discordUsername: username },
+      update: { discordUsername: username },
+    }),
+  ]);
+  if (!earlier || earlier.discordUsername !== username) {
+    await notify([...(await adminIds(prisma)), ...(await leadIds(prisma, project.id))], {
+      kind: "startup",
+      title: `${member.name} asks to join ${project.chatChannel} on Discord`,
+      body: `Discord username: ${username}. Add them to the ${project.name} channel.`,
+      href: `/members/${member.id}`,
+      actorId: member.id,
+    });
+  }
+  res.status(204).end();
 });
 
 // ---------- team ----------

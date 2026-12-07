@@ -135,6 +135,12 @@ const profileSchema = z.object({
     .refine((u) => u === "" || /^https:\/\/([a-z]{2,3}\.)?linkedin\.com\/.+/i.test(u), "Use your https://linkedin.com/… profile link")
     .optional(),
   showOnAbout: z.boolean().optional(),
+  discordUsername: z
+    .string()
+    .trim()
+    .max(37)
+    .refine((u) => u === "" || /^[\w.]{2,32}(#\d{4})?$/.test(u), "That doesn't look like a Discord username (letters, numbers, _ and .)")
+    .optional(),
   freeHours: z.number().int().min(0).max(60).optional(),
   /** Each language with how well the member speaks it; stored as the name list (for the directory filter) plus levels. */
   languages: z

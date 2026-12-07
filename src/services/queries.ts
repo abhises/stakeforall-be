@@ -119,6 +119,7 @@ export async function memberCards(db: Db, members: MemberWithSkills[]) {
       id: m.id,
       name: m.name,
       ...namesOf(m),
+      discordUsername: m.discordUsername ?? "",
       initials: initials(m.name),
       headline: m.headline,
       bio: m.bio,
@@ -214,6 +215,7 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
   const recentTotal = [...recentBy.values()].reduce((a, b) => a + b, 0);
   const doneTasks = tasks.filter((t) => t.status === "done").length;
   const viewer = memberships.find((pm) => pm.memberId === viewerId);
+  const channelRequest = await db.channelRequest.findUnique({ where: { projectId_memberId: { projectId: project.id, memberId: viewerId } }, select: { createdAt: true } });
   const weight = (id: string) => lifetime.get(id) ?? 0;
 
   const team = memberships.map((pm) => {
@@ -266,7 +268,7 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
     team,
     teamWeeklyHours: weeklyCommitment,
     skillFamilies: new Set(team.map((t) => skillFamily(t.skill))).size,
-    viewer: { onTeam: !!viewer, isLead: !!viewer?.isLead },
+    viewer: { onTeam: !!viewer, isLead: !!viewer?.isLead, channelRequested: !!channelRequest },
     pendingLogs: viewer?.isLead
       ? pending.map((l) => ({
           id: l.id,
