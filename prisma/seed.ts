@@ -253,7 +253,7 @@ async function main() {
         id: pt.id,
         title: pt.title,
         summary: pt.summary,
-        body: `${pt.summary}\n\nWhy now: small teams can ship a first version in one 8-week sprint and test it with real customers.\n\nFirst milestone idea: a working prototype used by 10 real people.`,
+        body: `${pt.summary}\n\nWhy now: small teams can ship a first version in one 6-month sprint and test it with real customers.\n\nFirst milestone idea: a working prototype used by 10 real people.`,
         needs: [...pt.needs],
         pitchedById: pt.by,
         createdAt: daysAgo(pt.days),
@@ -499,7 +499,7 @@ async function seedExtras() {
     { title: "Point system rules", subtitle: "v0.3 proposal · for reading", projectId: null, requiresSignature: false, body: "POINT SYSTEM RULES (v0.3, proposal)\n\nPoints = hours × skill (×1.0–2.0, peer-reviewed) × tenure (×1.0–1.5, +0.1 every 6 active months).\nAn active month has at least 21.67 approved hours.\nOnly hours approved by the project lead count." },
     { title: "Privacy and data processing", subtitle: "How we use your profile and time log", projectId: null, requiresSignature: true, body: "PRIVACY AND DATA PROCESSING\n\nWe store your profile, skills and time log to calculate points and payouts. Partners only ever see anonymised totals." },
     { title: "IP assignment · Kettlebase", subtitle: "Moves your work on Kettlebase into its company", projectId: "kettlebase", requiresSignature: true, body: "IP ASSIGNMENT\n\nWork you do for Kettlebase belongs to Kettlebase, in exchange for your points and profit share." },
-    { title: "Partner addendum · Pebblepay", subtitle: "Team terms for the first sprint", projectId: "pebblepay", requiresSignature: true, body: "PARTNER ADDENDUM\n\nTeam terms for Pebblepay's first 8-week sprint." },
+    { title: "Partner addendum · Pebblepay", subtitle: "Team terms for the first sprint", projectId: "pebblepay", requiresSignature: true, body: "PARTNER ADDENDUM\n\nTeam terms for Pebblepay's first 6-month sprint." },
     { title: "Northlane Oy · shareholder summary", subtitle: "Who owns the company and how profit flows", projectId: "northlane", requiresSignature: false, forInvestors: true, body: "NORTHLANE OY · SHAREHOLDER SUMMARY\n\n40% team (by points), 30% Stakeforall members (by lifetime points), 30% growth fund." },
     { title: "Northlane · monthly numbers", subtitle: "Revenue, costs and paying clubs", projectId: "northlane", requiresSignature: false, forInvestors: true, body: "NORTHLANE · MONTHLY NUMBERS\n\nProfit last month: €2,400. Paying clubs: 14." },
   ];

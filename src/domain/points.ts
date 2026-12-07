@@ -20,7 +20,7 @@ export function nextTenureStep(activeMonths: number) {
   return next ? { inMonths: next.fromMonths - activeMonths, multiplier: next.multiplier } : null;
 }
 
-/** Hours × Skill × Tenure = Points */
+/** 1 hour = 1 point. The multipliers are kept on ledger rows but are always 1.0 now. */
 export function calculatePoints(hours: number, level: SkillLevel, activeMonths: number) {
   const skill = skillMultiplier(level);
   const tenure = tenureMultiplier(activeMonths);

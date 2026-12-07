@@ -226,22 +226,43 @@ projectsRouter.post("/:slug/continuation-votes", async (req, res) => {
   res.json(await projectDetail(prisma, project, member.id));
 });
 
-// ---------- milestone tasks ----------
+// ---------- tasks ----------
+// Kept deliberately simple: anyone on the team adds tasks, picks them up and closes them.
 
-const taskSchema = z.object({ title: z.string().trim().min(1).max(200), ownerId: z.string().min(1).nullable().default(null) });
+/** Team members (and admins) may work with the project's tasks. */
+async function requireTeamOrAdmin(db: Db, project: Project, member: Member) {
+  if (member.role === "admin") return;
+  await requireTeam(db, project, member);
+}
+
+async function requireOnTeam(db: Db, projectId: string, memberId: string | null | undefined) {
+  if (memberId && !(await activeMembership(db, projectId, memberId))) throw badRequest("That person isn't on the team");
+}
+
+const taskSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  ownerId: z.string().min(1).nullable().default(null),
+  estimateHours: z.number().positive().max(500).nullable().default(null),
+});
 
 projectsRouter.post("/:slug/tasks", async (req, res) => {
   const body = taskSchema.parse(req.body);
   const member = me(req);
   const project = await getProject(prisma, req.params.slug);
-  await requireLead(prisma, project, member, "edit_all_tasks");
-  if (project.stage === "vote") throw conflict("Milestone tasks are locked while members vote");
-  if (body.ownerId && !(await activeMembership(prisma, project.id, body.ownerId))) {
-    throw badRequest("The owner must be on the team");
-  }
+  await requireTeamOrAdmin(prisma, project, member);
+  await requireOnTeam(prisma, project.id, body.ownerId);
   const count = await prisma.task.count({ where: { projectId: project.id } });
-  await prisma.task.create({ data: { projectId: project.id, title: body.title, ownerId: body.ownerId, position: count } });
-  if (body.ownerId) {
+  await prisma.task.create({
+    data: {
+      projectId: project.id,
+      title: body.title,
+      ownerId: body.ownerId,
+      reporterId: member.id,
+      estimateHours: body.estimateHours,
+      position: count,
+    },
+  });
+  if (body.ownerId && body.ownerId !== member.id) {
     await notify(body.ownerId, {
       kind: "task",
       title: `${member.name} gave you a task on ${project.name}`,
@@ -253,7 +274,13 @@ projectsRouter.post("/:slug/tasks", async (req, res) => {
   res.status(201).json(await projectDetail(prisma, project, member.id));
 });
 
-const taskUpdateSchema = z.object({ status: z.enum(["todo", "done", "missed"]) });
+const taskUpdateSchema = z
+  .object({
+    status: z.enum(["todo", "done", "missed"]).optional(),
+    ownerId: z.string().min(1).nullable().optional(),
+    estimateHours: z.number().positive().max(500).nullable().optional(),
+  })
+  .refine((b) => Object.keys(b).length > 0, "Nothing to change");
 
 projectsRouter.patch("/:slug/tasks/:taskId", async (req, res) => {
   const body = taskUpdateSchema.parse(req.body);
@@ -261,10 +288,20 @@ projectsRouter.patch("/:slug/tasks/:taskId", async (req, res) => {
   const project = await getProject(prisma, req.params.slug);
   const task = await prisma.task.findFirst({ where: { id: req.params.taskId, projectId: project.id } });
   if (!task) throw notFound("Task");
-  if (project.stage === "vote") throw conflict("Milestone tasks are locked while members vote");
-  if (task.ownerId !== member.id) await requireLead(prisma, project, member, "edit_all_tasks");
-  else await requirePermission(prisma, member, "update_own_tasks", project);
-  await prisma.task.update({ where: { id: task.id }, data: { status: body.status } });
+  await requireTeamOrAdmin(prisma, project, member);
+  await requireOnTeam(prisma, project.id, body.ownerId);
+  await prisma.task.update({ where: { id: task.id }, data: body });
+  res.json(await projectDetail(prisma, project, member.id));
+});
+
+/** The person who added a task, the lead or an admin can remove it. */
+projectsRouter.delete("/:slug/tasks/:taskId", async (req, res) => {
+  const member = me(req);
+  const project = await getProject(prisma, req.params.slug);
+  const task = await prisma.task.findFirst({ where: { id: req.params.taskId, projectId: project.id } });
+  if (!task) throw notFound("Task");
+  if (task.reporterId !== member.id) await requireLead(prisma, project, member, "edit_all_tasks");
+  await prisma.task.delete({ where: { id: task.id } });
   res.json(await projectDetail(prisma, project, member.id));
 });
 
@@ -274,7 +311,8 @@ const logSchema = z.object({
   hours: z.number().positive().max(24),
   date: z.iso.date(),
   note: z.string().trim().min(1).max(300),
-  skill: z.string().min(1).max(60),
+  /** Optional: points are 1 per hour, so the skill is only a label. */
+  skill: z.string().max(60).default(""),
 });
 
 /**
@@ -289,17 +327,18 @@ projectsRouter.post("/:slug/timelogs", async (req, res) => {
   const pm = await requireTeam(prisma, project, member);
   await requirePermission(prisma, member, "log_hours", project);
   if (body.date > new Date().toISOString().slice(0, 10)) throw badRequest("Hours can't be logged in the future");
-  const skill = await prisma.memberSkill.findUnique({ where: { memberId_skill: { memberId: member.id, skill: body.skill } } });
-  if (!skill) throw badRequest(`${body.skill} isn't one of your skills`);
+  const skills = await prisma.memberSkill.findMany({ where: { memberId: member.id }, orderBy: { skill: "asc" } });
+  const skill = body.skill ? skills.find((sk) => sk.skill === body.skill) : skills[0];
+  if (body.skill && !skill) throw badRequest(`${body.skill} isn't one of your skills`);
 
   // Multipliers are snapshotted now, so later level or tenure changes never rewrite history.
-  const calc = calculatePoints(body.hours, skill.level, await activeMonthsOf(prisma, member));
+  const calc = calculatePoints(body.hours, skill?.level ?? "starter", await activeMonthsOf(prisma, member));
   const log = await prisma.timeLog.create({
     data: {
       projectId: project.id,
       memberId: member.id,
       kind: "hours",
-      skill: body.skill,
+      skill: skill?.skill ?? "",
       date: new Date(`${body.date}T00:00:00Z`),
       hours: body.hours,
       note: body.note,

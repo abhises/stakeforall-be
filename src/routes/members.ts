@@ -1,4 +1,4 @@
-import { Router } from "express";
+import express, { Router } from "express";
 import { z } from "zod";
 import { page, pageOf, pageParams, skipTake } from "../services/paging.js";
 import { notify } from "../services/notifications.js";
@@ -8,7 +8,7 @@ import { prisma } from "../db.js";
 import { levelFromReviews } from "../domain/points.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import { badRequest, notFound } from "../middleware/errors.js";
-import { activeMonthsOf, getMember, memberCards } from "../services/queries.js";
+import { activeMonthsOf, avatarUrlOf, getMember, memberCards } from "../services/queries.js";
 
 export const membersRouter = Router();
 
@@ -116,17 +116,82 @@ membersRouter.get("/:id", async (req, res) => {
   res.json({ ...card, kudos });
 });
 
-const availabilitySchema = z.object({
-  freeHours: z.number().int().min(0).max(60),
+const profileSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
   headline: z.string().trim().max(120).optional(),
+  bio: z.string().trim().max(2000).optional(),
+  funTitle: z.string().trim().max(40).optional(),
+  linkedinUrl: z
+    .string()
+    .trim()
+    .max(200)
+    .refine((u) => u === "" || /^https:\/\/([a-z]{2,3}\.)?linkedin\.com\/.+/i.test(u), "Use your https://linkedin.com/… profile link")
+    .optional(),
+  showOnAbout: z.boolean().optional(),
+  freeHours: z.number().int().min(0).max(60).optional(),
   languages: z.array(z.string().trim().min(1).max(40)).max(8).optional(),
+  /** The full list of the member's skills. New ones start at "starter"; existing levels are kept. */
+  skills: z.array(z.enum(SKILL_NAMES as [string, ...string[]])).min(1).max(12).optional(),
 });
 
-/** Members keep their own free hours, headline and languages up to date. */
+/** Members keep their own profile up to date: name, headline, about, free hours, languages and skills. */
 membersRouter.patch("/me", async (req, res) => {
-  const body = availabilitySchema.parse(req.body);
-  await prisma.member.update({ where: { id: me(req).id }, data: body });
+  const { skills, ...body } = profileSchema.parse(req.body);
+  const memberId = me(req).id;
+  await prisma.$transaction(async (tx) => {
+    await tx.member.update({ where: { id: memberId }, data: body });
+    if (skills) {
+      const wanted = [...new Set(skills)];
+      await tx.memberSkill.deleteMany({ where: { memberId, skill: { notIn: wanted } } });
+      await tx.memberSkill.createMany({ data: wanted.map((skill) => ({ memberId, skill })), skipDuplicates: true });
+    }
+  });
   res.status(204).end();
+});
+
+// ---------- profile picture ----------
+
+const AVATAR_TYPES: Record<string, (b: Buffer) => boolean> = {
+  "image/jpeg": (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  "image/png": (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  "image/webp": (b) => b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP",
+};
+
+/** Upload a profile picture as the raw image body (the browser resizes it first). */
+membersRouter.put("/me/avatar", express.raw({ type: Object.keys(AVATAR_TYPES), limit: "1mb" }), async (req, res) => {
+  const type = (req.headers["content-type"] ?? "").split(";")[0]!.trim();
+  const data = req.body;
+  if (!Buffer.isBuffer(data) || data.length === 0 || !AVATAR_TYPES[type]?.(data)) {
+    throw badRequest("Upload a JPEG, PNG or WebP image");
+  }
+  const memberId = me(req).id;
+  const now = new Date();
+  await prisma.$transaction([
+    prisma.memberAvatar.upsert({
+      where: { memberId },
+      create: { memberId, data: new Uint8Array(data), type },
+      update: { data: new Uint8Array(data), type },
+    }),
+    prisma.member.update({ where: { id: memberId }, data: { avatarUpdatedAt: now } }),
+  ]);
+  res.json({ avatarUrl: avatarUrlOf(memberId, now) });
+});
+
+membersRouter.delete("/me/avatar", async (req, res) => {
+  const memberId = me(req).id;
+  await prisma.$transaction([
+    prisma.memberAvatar.deleteMany({ where: { memberId } }),
+    prisma.member.update({ where: { id: memberId }, data: { avatarUpdatedAt: null } }),
+  ]);
+  res.status(204).end();
+});
+
+membersRouter.get("/:id/avatar", async (req, res) => {
+  const avatar = await prisma.memberAvatar.findUnique({ where: { memberId: req.params.id } });
+  if (!avatar) throw notFound("Picture");
+  // The URL carries ?v=<updatedAt>, so a new picture gets a new URL and this one can be cached.
+  res.set({ "content-type": avatar.type, "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" });
+  res.send(Buffer.from(avatar.data));
 });
 
 const reviewSchema = z.object({

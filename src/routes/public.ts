@@ -5,7 +5,8 @@ import { adminIds, notify } from "../services/notifications.js";
 import { OWNERSHIP, RULES, SKILL_LEVELS, SKILL_NAMES, TENURE_BANDS } from "../config/rules.js";
 import { prisma } from "../db.js";
 import { splitProfit } from "../domain/points.js";
-import { logActivity } from "../services/queries.js";
+import { initials, logActivity } from "../services/queries.js";
+import { notFound } from "../middleware/errors.js";
 
 /** Endpoints for the public website: no login needed. */
 export const publicRouter = Router();
@@ -43,7 +44,8 @@ const applicationSchema = z.object({
   name: z.string().trim().min(1).max(80),
   email: z.email().max(200),
   skills: z.array(z.enum(SKILL_NAMES as [string, ...string[]])).max(12).default([]),
-  hoursPerWeek: z.enum(["5–10 hours", "10–20 hours", "20–30 hours", "Full-time"]),
+  /** No longer asked on the join form; kept optional for older clients. */
+  hoursPerWeek: z.enum(["5–10 hours", "10–20 hours", "20–30 hours", "Full-time"]).or(z.literal("")).default(""),
   idea: z.string().trim().max(2000).default(""),
 });
 
@@ -75,4 +77,33 @@ publicRouter.post("/applications", applyLimiter, async (req, res) => {
     href: "/admin/applications",
   });
   res.status(201).json({ id: application.id, status: application.status });
+});
+
+// ---------- About us: the members who chose to be shown ----------
+
+const onAbout = { showOnAbout: true, suspended: false, leftAt: null } as const;
+
+publicRouter.get("/team", async (_req, res) => {
+  const members = await prisma.member.findMany({
+    where: onAbout,
+    select: { id: true, name: true, funTitle: true, linkedinUrl: true, avatarUpdatedAt: true },
+    orderBy: { joinedAt: "asc" },
+  });
+  res.json(
+    members.map((m) => ({
+      id: m.id,
+      name: m.name,
+      initials: initials(m.name),
+      funTitle: m.funTitle,
+      linkedinUrl: m.linkedinUrl || null,
+      avatarUrl: m.avatarUpdatedAt ? `/public/team/${m.id}/avatar?v=${m.avatarUpdatedAt.getTime()}` : null,
+    })),
+  );
+});
+
+publicRouter.get("/team/:id/avatar", async (req, res) => {
+  const avatar = await prisma.memberAvatar.findFirst({ where: { memberId: req.params.id, member: onAbout } });
+  if (!avatar) throw notFound("Picture");
+  res.set({ "content-type": avatar.type, "cache-control": "public, max-age=31536000, immutable", "x-content-type-options": "nosniff" });
+  res.send(Buffer.from(avatar.data));
 });

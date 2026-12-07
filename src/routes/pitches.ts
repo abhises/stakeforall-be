@@ -224,7 +224,7 @@ const convertSchema = z.object({
 
 /**
  * Turn a ready pitch into a startup: the interested people become the team,
- * the pitcher leads, and the first 8-week sprint starts.
+ * the pitcher leads, and the first 6-month sprint starts.
  */
 pitchesRouter.post("/:id/convert", async (req, res) => {
   const body = convertSchema.parse(req.body);

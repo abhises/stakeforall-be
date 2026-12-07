@@ -186,7 +186,7 @@ communityRouter.post("/help/:id/take", async (req, res) => {
     kind: "help",
     title: `${viewer.name} is helping with your request`,
     body: help.title,
-    href: "/community",
+    href: "/help",
     actorId: viewer.id,
   });
   res.json({ ok: true });

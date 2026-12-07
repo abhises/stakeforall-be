@@ -179,7 +179,7 @@ adminRouter.post("/applications/:id/approve", async (req, res) => {
         name: app.name,
         email: app.email,
         passwordHash: await hashPassword(tempPassword),
-        freeHours: app.hoursPerWeek.startsWith("5") ? 5 : app.hoursPerWeek.startsWith("10") ? 10 : 20,
+        freeHours: app.hoursPerWeek.startsWith("10") ? 10 : app.hoursPerWeek.startsWith("20") || app.hoursPerWeek === "Full-time" ? 20 : 5,
         skills: { create: app.skills.map((skill) => ({ skill })) },
       },
     });

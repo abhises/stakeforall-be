@@ -106,6 +106,15 @@ model Member {
   passwordHash     String
   role             MemberRole @default(member)
   headline         String     @default("")
+  /// Free-text "about me" on the member's profile.
+  bio              String     @default("")
+  /// A self-picked title for the About us page, e.g. "Chief bug whisperer".
+  funTitle         String     @default("")
+  linkedinUrl      String     @default("")
+  /// Opt-in: show name, fun title, picture and LinkedIn on the public About us page.
+  showOnAbout      Boolean    @default(false)
+  /// When the profile picture last changed (null = no picture). The image lives in member_avatars.
+  avatarUpdatedAt  DateTime?
   languages        String[]
   /// Hours a week the member has free for new work.
   freeHours        Int        @default(5)
@@ -126,7 +135,9 @@ model Member {
   memberships       ProjectMembership[]
   timeLogs          TimeLog[]           @relation("LogMember")
   approvals         TimeLog[]           @relation("LogApprover")
-  tasks             Task[]
+  tasks             Task[]              @relation("TaskOwner")
+  tasksReported     Task[]              @relation("TaskReporter")
+  avatar            MemberAvatar?
   expenses          Expense[]           @relation("ExpenseMember")
   expenseDecisions  Expense[]           @relation("ExpenseDecider")
   reviewsReceived   PeerReview[]        @relation("Reviewee")
@@ -157,6 +168,17 @@ model Member {
   signatures        DocumentSignature[]
 
   @@map("members")
+}
+
+/// A member's profile picture, kept apart so member queries don't load image bytes.
+model MemberAvatar {
+  memberId  String   @id
+  member    Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  data      Bytes
+  type      String
+  updatedAt DateTime @updatedAt
+
+  @@map("member_avatars")
 }
 
 /// A member's skill and the level peers set for it. The level gives the skill multiplier for hours logged with it.
@@ -263,15 +285,21 @@ model ProjectMembership {
 
 /// Milestone tasks for the current sprint.
 model Task {
-  id        String     @id @default(cuid())
-  projectId String
-  project   Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  title     String
-  ownerId   String?
-  owner     Member?    @relation(fields: [ownerId], references: [id])
-  status    TaskStatus @default(todo)
-  position  Int        @default(0)
-  createdAt DateTime   @default(now())
+  id            String     @id @default(cuid())
+  projectId     String
+  project       Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title         String
+  /// Who is doing it (null = nobody yet).
+  ownerId       String?
+  owner         Member?    @relation("TaskOwner", fields: [ownerId], references: [id])
+  /// Who added it.
+  reporterId    String?
+  reporter      Member?    @relation("TaskReporter", fields: [reporterId], references: [id], onDelete: SetNull)
+  /// Rough guess of the hours it takes.
+  estimateHours Float?
+  status        TaskStatus @default(todo)
+  position      Int        @default(0)
+  createdAt     DateTime   @default(now())
 
   @@index([projectId])
   @@map("tasks")

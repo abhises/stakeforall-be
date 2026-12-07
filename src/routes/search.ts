@@ -64,7 +64,7 @@ searchRouter.get("/", async (req, res) => {
     ...pitches.map((p) => ({ type: "pitches" as const, id: p.id, title: p.title, detail: p.summary, href: `/pitches/${p.id}` })),
     ...documents.map((d) => ({ type: "documents" as const, id: d.id, title: d.title, detail: d.subtitle, href: "/community?tab=documents" })),
     ...proposals.map((p) => ({ type: "proposals" as const, id: p.id, title: p.title, detail: p.body.slice(0, 120), href: "/community?tab=proposals" })),
-    ...help.map((h) => ({ type: "help" as const, id: h.id, title: h.title, detail: `${h.project.name} · ${h.skill}`, href: "/community?tab=help" })),
+    ...help.map((h) => ({ type: "help" as const, id: h.id, title: h.title, detail: `${h.project.name} · ${h.skill}`, href: "/help" })),
     ...events.map((e) => ({ type: "events" as const, id: e.id, title: e.title, detail: e.startsAt.toISOString().slice(0, 10), href: "/events" })),
     ...offers.map((o) => ({ type: "marketplace" as const, id: o.id, title: o.title, detail: `${o.project.name} · ${o.price}`, href: "/community?tab=marketplace" })),
     ...tools.map((t) => ({ type: "tools" as const, id: t.id, title: t.name, detail: t.description, href: "/community?tab=tools" })),

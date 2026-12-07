@@ -6,25 +6,24 @@ import { MilestoneType, ProjectStage, SkillLevel } from "../generated/prisma/enu
 
 export { MilestoneType, ProjectStage, SkillLevel };
 
+/**
+ * 1 hour = 1 point. Every hour of every person counts the same, so skill level
+ * no longer changes points: levels stay as peer-reviewed labels only.
+ */
 export const SKILL_LEVELS: Record<SkillLevel, { label: string; who: string; multiplier: number }> = {
   starter: { label: "Starter", who: "Learning, first real projects", multiplier: 1.0 },
-  skilled: { label: "Skilled", who: "Works independently", multiplier: 1.25 },
-  senior: { label: "Senior", who: "Leads work, mentors others", multiplier: 1.5 },
-  expert: { label: "Expert", who: "Rare skill, proven results", multiplier: 2.0 },
+  skilled: { label: "Skilled", who: "Works independently", multiplier: 1.0 },
+  senior: { label: "Senior", who: "Leads work, mentors others", multiplier: 1.0 },
+  expert: { label: "Expert", who: "Rare skill, proven results", multiplier: 1.0 },
 };
 
 /** Ordered lowest to highest; used for median peer-review levels. */
 export const SKILL_LEVEL_ORDER: SkillLevel[] = ["starter", "skilled", "senior", "expert"];
 
-/** Tenure multiplier grows by 0.1 every 6 active months, capped at 1.5 (30+ months). */
-export const TENURE_BANDS = [
-  { fromMonths: 0, toMonths: 6, multiplier: 1.0 },
-  { fromMonths: 6, toMonths: 12, multiplier: 1.1 },
-  { fromMonths: 12, toMonths: 18, multiplier: 1.2 },
-  { fromMonths: 18, toMonths: 24, multiplier: 1.3 },
-  { fromMonths: 24, toMonths: 30, multiplier: 1.4 },
-  { fromMonths: 30, toMonths: null, multiplier: 1.5 },
-] as const;
+/** No tenure bonus either: one band, always ×1.0. */
+export const TENURE_BANDS: readonly { fromMonths: number; toMonths: number | null; multiplier: number }[] = [
+  { fromMonths: 0, toMonths: null, multiplier: 1.0 },
+];
 
 /** Skills members can list, grouped into the families used for "covering at least 2 skills". */
 export const SKILLS: Record<string, string> = {
@@ -81,7 +80,8 @@ export const RULES = {
   minTeamSize: 5,
   maxTeamSize: 8,
   minDistinctSkills: 2,
-  sprintWeeks: 8,
+  /** A sprint lasts about 6 months: long enough to really test an idea before deciding to stop it. */
+  sprintWeeks: 26,
   /** Skill level is set by peer review after the first 3 months. */
   peerReviewAfterMonths: 3,
   /** A pitch becomes a project once this many people covering 2+ skills are interested. */

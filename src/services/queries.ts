@@ -88,6 +88,10 @@ export const initials = (name: string) =>
     .slice(0, 2)
     .toUpperCase();
 
+/** Where the API serves a member's picture; the version makes a changed picture a new URL. */
+export const avatarUrlOf = (memberId: string, updatedAt: Date | null) =>
+  updatedAt ? `/members/${memberId}/avatar?v=${updatedAt.getTime()}` : null;
+
 type MemberWithSkills = Member & { skills: MemberSkill[] };
 
 /** Directory cards, built in bulk so a list costs a fixed number of queries. */
@@ -115,6 +119,11 @@ export async function memberCards(db: Db, members: MemberWithSkills[]) {
       name: m.name,
       initials: initials(m.name),
       headline: m.headline,
+      bio: m.bio,
+      funTitle: m.funTitle,
+      linkedinUrl: m.linkedinUrl,
+      showOnAbout: m.showOnAbout,
+      avatarUrl: avatarUrlOf(m.id, m.avatarUpdatedAt),
       role: m.role,
       roleLabel,
       leadOn: leads,
@@ -163,15 +172,15 @@ function healthOf(input: { stage: Project["stage"]; hoursRatio: number; taskRati
 
 export async function projectDetail(db: Db, project: Project, viewerId: string) {
   const twoWeeksAgo = new Date(Date.now() - 14 * 864e5);
-  const [memberships, tasks, points, hours, recentHours, votes, lifetime, pending] = await Promise.all([
+  const [memberships, tasks, points, hours, recentHours, votes, lifetime, pending, workLog] = await Promise.all([
     db.projectMembership.findMany({
       where: { projectId: project.id, leftAt: null },
-      include: { member: { select: { name: true, skills: true } } },
+      include: { member: { select: { name: true, skills: true, avatarUpdatedAt: true } } },
       orderBy: { joinedAt: "asc" },
     }),
     db.task.findMany({
       where: { projectId: project.id },
-      include: { owner: { select: { id: true, name: true } } },
+      include: { owner: { select: { id: true, name: true } }, reporter: { select: { id: true, name: true } } },
       orderBy: [{ position: "asc" }, { createdAt: "asc" }],
     }),
     projectPoints(db, project.id),
@@ -187,6 +196,12 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
       where: { projectId: project.id, status: "pending" },
       include: { member: { select: { name: true } } },
       orderBy: { createdAt: "asc" },
+    }),
+    db.timeLog.findMany({
+      where: { projectId: project.id, kind: "hours", status: { in: ["approved", "pending"] } },
+      include: { member: { select: { name: true } } },
+      orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+      take: 30,
     }),
   ]);
 
@@ -204,6 +219,7 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
       memberId: pm.memberId,
       name: pm.member.name,
       initials: initials(pm.member.name),
+      avatarUrl: avatarUrlOf(pm.memberId, pm.member.avatarUpdatedAt),
       skill: main?.skill ?? "",
       isLead: pm.isLead,
       weeklyHours: pm.weeklyHours,
@@ -221,7 +237,25 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
       hoursRatio: weeklyCommitment > 0 ? recentTotal / (weeklyCommitment * 2) : 0,
       taskRatio: tasks.length ? doneTasks / tasks.length : 0,
     }),
-    tasks: tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, owner: t.owner })),
+    tasks: tasks.map((t) => ({
+      id: t.id,
+      title: t.title,
+      status: t.status,
+      owner: t.owner,
+      reporter: t.reporter,
+      estimateHours: t.estimateHours,
+      createdAt: t.createdAt,
+    })),
+    /** What people did: the latest hours on this project, visible to everyone. */
+    workLog: workLog.map((l) => ({
+      id: l.id,
+      memberId: l.memberId,
+      memberName: l.member.name,
+      date: l.date,
+      hours: l.hours,
+      note: l.note,
+      pending: l.status === "pending",
+    })),
     tasksDone: doneTasks,
     tasksLocked: project.stage === "vote",
     hoursWorked: round2(hours._sum.hours ?? 0),
