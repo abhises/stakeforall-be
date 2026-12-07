@@ -1,4 +1,5 @@
 import { ACTIVE_MONTH_HOURS, MILESTONE_LABELS, RULES, skillFamily } from "../config/rules.js";
+import { namesOf } from "./names.js";
 import type { Db } from "../db.js";
 import { round2, sharesOf, skillMultiplier, tenureMultiplier } from "../domain/points.js";
 import type { ActivityKind, Member, MemberSkill, Project } from "../generated/prisma/client.js";
@@ -117,6 +118,7 @@ export async function memberCards(db: Db, members: MemberWithSkills[]) {
     return {
       id: m.id,
       name: m.name,
+      ...namesOf(m),
       initials: initials(m.name),
       headline: m.headline,
       bio: m.bio,

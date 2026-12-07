@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { splitName } from "../services/names.js";
 import { Router } from "express";
 import { disconnectMember } from "../realtime.js";
 import { notify, teamIds } from "../services/notifications.js";
@@ -183,6 +184,8 @@ adminRouter.delete("/members/:id", async (req, res) => {
         where: { id: target.id },
         data: {
           name: "Deleted member",
+          firstName: "Deleted",
+          lastName: "member",
           email: `deleted-${target.id}@deleted.invalid`,
           passwordHash: "!deleted",
           role: "member",
@@ -267,6 +270,7 @@ adminRouter.post("/applications/:id/approve", async (req, res) => {
     const created = await tx.member.create({
       data: {
         name: app.name,
+        ...splitName(app.name),
         email: app.email,
         // No password until they use the welcome link ("!" never matches a real hash).
         passwordHash: "!unset",

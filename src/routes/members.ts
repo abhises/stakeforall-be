@@ -1,4 +1,5 @@
 import express, { Router } from "express";
+import { fullName, splitName } from "../services/names.js";
 import { z } from "zod";
 import { page, pageOf, pageParams, skipTake } from "../services/paging.js";
 import { notify } from "../services/notifications.js";
@@ -122,7 +123,8 @@ membersRouter.get("/:id", async (req, res) => {
 export const LANGUAGE_LEVELS = ["native", "fluent", "professional", "conversational", "basic"] as const;
 
 const profileSchema = z.object({
-  name: z.string().trim().min(1).max(80).optional(),
+  firstName: z.string().trim().min(1, "First name is required").max(40).optional(),
+  lastName: z.string().trim().max(40).optional(),
   headline: z.string().trim().max(120).optional(),
   bio: z.string().trim().max(2000).optional(),
   funTitle: z.string().trim().max(40).optional(),
@@ -149,9 +151,21 @@ membersRouter.patch("/me", async (req, res) => {
   const memberId = me(req).id;
   // One entry per language, whatever the capitals: the last one wins.
   const langs = languages && [...new Map(languages.map((l) => [l.name.toLowerCase(), l])).values()];
-  const body = langs
-    ? { ...rest, languages: langs.map((l) => l.name), languageLevels: Object.fromEntries(langs.map((l) => [l.name, l.level])) }
-    : rest;
+  const named =
+    rest.firstName !== undefined || rest.lastName !== undefined
+      ? await (async () => {
+          const cur = await prisma.member.findUniqueOrThrow({ where: { id: memberId }, select: { name: true, firstName: true, lastName: true } });
+          const parts = splitName(cur.name);
+          const firstName = rest.firstName ?? (cur.firstName || parts.firstName);
+          const lastName = rest.lastName ?? (cur.firstName ? cur.lastName : parts.lastName);
+          return { firstName, lastName, name: fullName(firstName, lastName) };
+        })()
+      : {};
+  const body = {
+    ...rest,
+    ...named,
+    ...(langs ? { languages: langs.map((l) => l.name), languageLevels: Object.fromEntries(langs.map((l) => [l.name, l.level])) } : {}),
+  };
   await prisma.$transaction(async (tx) => {
     await tx.member.update({ where: { id: memberId }, data: body });
     if (skills) {

@@ -101,7 +101,10 @@ enum ActivityKind {
 
 model Member {
   id               String     @id @default(cuid())
+  /// Full name as shown everywhere: firstName + " " + lastName, kept in step when the member edits their profile.
   name             String
+  firstName        String     @default("")
+  lastName         String     @default("")
   email            String     @unique
   passwordHash     String
   role             MemberRole @default(member)
