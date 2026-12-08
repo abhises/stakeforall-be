@@ -172,9 +172,12 @@ adminRouter.patch("/members/:id", async (req, res) => {
 
 /** Emails a member a fresh link to set their password (lost password, never got the welcome email). */
 adminRouter.post("/members/:id/password-link", async (req, res) => {
-  await requirePermission(prisma, me(req), "manage_members");
+  const viewer = me(req);
+  await requirePermission(prisma, viewer, "manage_members");
   const target = await prisma.member.findUnique({ where: { id: req.params.id } });
   if (!target || target.deletedAt) throw notFound("Member");
+  // If the email can't be sent the link comes back in the response, so it would hand over the account.
+  if (target.role === "admin" && viewer.role !== "admin") throw badRequest("Only admins can send an admin a password link");
   res.json(await mailPasswordLink(target, "reset"));
 });
 

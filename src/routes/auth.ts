@@ -25,11 +25,18 @@ const loginSchema = z.object({
   remember: z.boolean().default(false),
 });
 
+/** Checked when no account matches, so a wrong email takes as long as a wrong password. */
+let dummyHash: Promise<string> | null = null;
+
 authRouter.post("/login", loginLimiter, async (req, res) => {
   const body = loginSchema.parse(req.body);
   const member = await prisma.member.findUnique({ where: { email: body.email.toLowerCase() } });
-  // Same message either way, so the form doesn't reveal which emails are members.
-  if (!member || member.leftAt || member.deletedAt || !(await verifyPassword(body.password, member.passwordHash))) {
+  const usable = member && !member.leftAt && !member.deletedAt;
+  // Always check a password (a dummy one if there's no account), and give the same message either way,
+  // so neither the answer nor its timing reveals which emails are members.
+  dummyHash ??= hashPassword(crypto.randomUUID());
+  const ok = await verifyPassword(body.password, usable ? member.passwordHash : await dummyHash);
+  if (!usable || !ok) {
     throw new HttpError(401, "Email or password is wrong");
   }
   if (member.suspended) throw new HttpError(403, "This account is suspended. Contact an admin.");

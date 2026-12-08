@@ -187,7 +187,7 @@ workspaceRouter.delete("/roles/:id", async (req, res) => {
 
 const proofSchema = z.object({
   kind: z.enum(["Link to live product", "Screenshot", "Signup export", "Invoice or receipt", "Other"]),
-  url: z.string().trim().max(500).default(""),
+  url: z.union([z.literal(""), z.string().trim().max(500).regex(/^https?:\/\/\S+$/i, "Use a link starting with https://")]).default(""),
   note: z.string().trim().min(1).max(500),
 });
 

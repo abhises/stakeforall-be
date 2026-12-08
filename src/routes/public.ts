@@ -41,7 +41,12 @@ publicRouter.get("/profit", (req, res) => {
 
 const applyLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, standardHeaders: "draft-8", legacyHeaders: false });
 
+/** "We got it" emails to applicants: at most this many a day in total, and one a day per address. */
+const CONFIRMATIONS_PER_DAY = 50;
+
 const applicationSchema = z.object({
+  /** Hidden trap field on the join form: people never see it, bots that fill in every field do. */
+  contact_me_by_fax_only: z.string().max(200).default(""),
   kind: z.enum(["member", "startup"]),
   name: z.string().trim().min(1).max(80),
   email: z.email().max(200),
@@ -61,7 +66,12 @@ const applicationSchema = z.object({
 
 /** "Join Stakeforall": stored as an application an admin reviews. */
 publicRouter.post("/applications", applyLimiter, async (req, res) => {
-  const body = applicationSchema.parse(req.body);
+  const { contact_me_by_fax_only: trap, ...body } = applicationSchema.parse(req.body);
+  // A bot filled in the hidden field: answer as usual, but store and send nothing.
+  if (trap) {
+    res.status(201).json({ id: "received", status: "pending" });
+    return;
+  }
   if (body.kind === "member" && body.skills.length === 0) {
     res.status(400).json({ error: "Pick at least one skill" });
     return;
@@ -70,7 +80,15 @@ publicRouter.post("/applications", applyLimiter, async (req, res) => {
     res.status(400).json({ error: "Tell us about your startup" });
     return;
   }
-  const application = await prisma.application.create({ data: { ...body, email: body.email.toLowerCase() } });
+  const email = body.email.toLowerCase();
+  // Decided before this application is stored, so it doesn't count itself.
+  const dayAgo = new Date(Date.now() - 864e5);
+  const [sameAddress, today] = await Promise.all([
+    prisma.application.count({ where: { email, createdAt: { gte: dayAgo } } }),
+    prisma.application.count({ where: { createdAt: { gte: dayAgo } } }),
+  ]);
+  const confirm = sameAddress === 0 && today < CONFIRMATIONS_PER_DAY;
+  const application = await prisma.application.create({ data: { ...body, email } });
   await logActivity(prisma, {
     kind: "member",
     text:
@@ -87,14 +105,15 @@ publicRouter.post("/applications", applyLimiter, async (req, res) => {
     href: "/admin/applications",
   });
   // Emails go out in the background: they never fail or slow down the form.
-  void mailApplication(application);
+  void mailApplication(application, confirm);
   res.status(201).json({ id: application.id, status: application.status });
 });
 
 /** "We got it" to the applicant, and "new application" to the admins. */
-async function mailApplication(a: { kind: string; name: string; email: string; skills: string[]; idea: string; url: string }) {
+async function mailApplication(a: { kind: string; name: string; email: string; skills: string[]; idea: string; url: string }, confirm: boolean) {
   const first = a.name.split(" ")[0];
-  await sendMail(a.email, "We got your application to Stakeforall", {
+  // The applicant's address is typed by anyone, so the form can't be used to flood a stranger's inbox.
+  if (confirm) await sendMail(a.email, "We got your application to Stakeforall", {
     heading: `Thanks, ${first}!`,
     paragraphs: [
       a.kind === "startup"

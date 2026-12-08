@@ -28,7 +28,7 @@ for it, and it refuses to run with `NODE_ENV=production`.
 ```bash
 ssh ubuntu@13.49.71.156
 cd ~/stakeforall && docker compose ps && docker compose logs -f api
-docker exec -t stakeforall-db pg_dump -U stakeforall stakeforall | gzip > backup-$(date +%F).sql.gz
+(umask 077; docker exec -t stakeforall-db pg_dump -U stakeforall stakeforall | gzip > backups/backup-$(date +%F).sql.gz)   # owner-only
 ```
 
 ## Profile pictures in S3
