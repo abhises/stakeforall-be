@@ -503,7 +503,6 @@ adminRouter.post("/hours/:id", requireAdmin, async (req, res) => {
   const body = hoursReview.parse(req.body);
   const log = await prisma.timeLog.findUnique({ where: { id: String(req.params.id) }, include: { project: { select: { name: true, slug: true } } } });
   if (!log) throw notFound("Time log entry");
-  if (log.memberId === viewer.id) throw badRequest("You can't review your own hours");
   const hours = body.hours ?? log.hours;
   const changed = hours !== log.hours;
   if (changed && body.action !== "reject") await checkDayTotal(prisma, log.memberId, log.date, hours, log.id);
