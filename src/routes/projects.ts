@@ -14,6 +14,7 @@ const eur = (c: number) => `€${(c / 100).toLocaleString("en-GB", { minimumFrac
 import {
   activeMembership,
   activeMonthsOf,
+  checkDayTotal,
   getProject,
   lifetimePoints,
   logActivity,
@@ -452,6 +453,7 @@ projectsRouter.post("/:slug/timelogs", async (req, res) => {
   const skill = body.skill ? skills.find((sk) => sk.skill === body.skill) : skills[0];
   if (body.skill && !skill) throw badRequest(`${body.skill} isn't one of your skills`);
 
+  await checkDayTotal(prisma, member.id, new Date(`${body.date}T00:00:00Z`), body.hours);
   // Multipliers are snapshotted now, so later level or tenure changes never rewrite history.
   const calc = calculatePoints(body.hours, skill?.level ?? "starter", await activeMonthsOf(prisma, member));
   const log = await prisma.timeLog.create({

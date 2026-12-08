@@ -8,7 +8,7 @@ import { prisma } from "../db.js";
 import { requirePermission } from "../services/permissions.js";
 import { calculatePoints } from "../domain/points.js";
 import { badRequest, conflict, HttpError, notFound } from "../middleware/errors.js";
-import { activeMonthsOf, getProject, initials, lifetimePoints, logActivity, totalOf } from "../services/queries.js";
+import { activeMonthsOf, checkDayTotal, getProject, initials, lifetimePoints, logActivity, totalOf } from "../services/queries.js";
 
 export const communityRouter = Router();
 
@@ -205,6 +205,7 @@ communityRouter.post("/help/:id/done", async (req, res) => {
       skills.find((s) => s.skill === help.skill)?.level ??
       skills.find((s) => skillFamily(s.skill) === skillFamily(help.skill))?.level ??
       "starter";
+    await checkDayTotal(tx, help.helper.id, new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`), help.hours);
     const calc = calculatePoints(help.hours, level, await activeMonthsOf(tx, help.helper));
     await tx.timeLog.create({
       data: {

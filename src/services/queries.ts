@@ -3,7 +3,7 @@ import { namesOf } from "./names.js";
 import type { Db } from "../db.js";
 import { round2, sharesOf, skillMultiplier, tenureMultiplier } from "../domain/points.js";
 import type { ActivityKind, Member, MemberSkill, Project } from "../generated/prisma/client.js";
-import { notFound } from "../middleware/errors.js";
+import { HttpError, notFound } from "../middleware/errors.js";
 
 // ---------- lookups ----------
 
@@ -328,4 +328,23 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
       totalWeight: round2(totalOf(lifetime)),
     },
   };
+}
+
+/** A day has 24 hours: what a member has logged on one date, on every startup (rejected hours don't count). */
+export const MAX_HOURS_PER_DAY = 24;
+
+export async function checkDayTotal(db: Db, memberId: string, date: Date, adding: number, ignoreLogId?: string) {
+  const { _sum } = await db.timeLog.aggregate({
+    where: { memberId, date, status: { not: "rejected" }, ...(ignoreLogId ? { id: { not: ignoreLogId } } : {}) },
+    _sum: { hours: true },
+  });
+  const already = _sum.hours ?? 0;
+  if (already + adding > MAX_HOURS_PER_DAY) {
+    const left = Math.max(0, MAX_HOURS_PER_DAY - already);
+    throw new HttpError(
+      400,
+      `That would make ${already + adding} h on ${date.toISOString().slice(0, 10)}. A day has ${MAX_HOURS_PER_DAY} hours${already ? ` and ${already} h are already logged` : ""}, so at most ${left} h more.`,
+      "hours",
+    );
+  }
 }

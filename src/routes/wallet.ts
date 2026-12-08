@@ -151,6 +151,7 @@ walletRouter.get("/ledger", async (req, res) => {
     tenureMultiplier: r.tenureMultiplier,
     points: r.points,
     status: r.status,
+    adminNote: r.adminNote,
     approvedBy: r.status === "approved" ? (r.approvedBy?.name ?? "Auto") : null,
   }));
 

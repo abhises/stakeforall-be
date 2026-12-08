@@ -10,7 +10,8 @@ import { MilestoneType, RULES } from "../config/rules.js";
 import { prisma } from "../db.js";
 import { badRequest, conflict, notFound } from "../middleware/errors.js";
 import { PERMISSIONS, ROLES, permissionMatrix, requirePermission } from "../services/permissions.js";
-import { getProject, getSetting, logActivity, memberCards, projectDetail } from "../services/queries.js";
+import { checkDayTotal, getProject, getSetting, logActivity, memberCards, projectDetail } from "../services/queries.js";
+import { round2 } from "../domain/points.js";
 import { serializable } from "./projects.js";
 import { removeAvatar } from "../services/imageStore.js";
 import { sendMail } from "../services/mailer.js";
@@ -107,12 +108,13 @@ adminRouter.get("/overview", requireAdmin, async (_req, res) => {
 
 /** Badge counts for the admin sidebar. */
 adminRouter.get("/counts", requireAdmin, async (_req, res) => {
-  const [applications, proofs, expenses] = await Promise.all([
+  const [applications, proofs, expenses, hours] = await Promise.all([
     prisma.application.count({ where: { status: "pending" } }),
     prisma.milestoneProof.count({ where: { status: "waiting" } }),
     prisma.expense.count({ where: { status: "waiting" } }),
+    flaggedHours(0, 0).then((r) => r.total),
   ]);
-  res.json({ applications, proofs, expenses });
+  res.json({ applications, proofs, expenses, hours });
 });
 
 // ---------- members ----------
@@ -405,6 +407,136 @@ adminRouter.get("/expenses", async (req, res) => {
     prisma.expense.count(),
   ]);
   res.json(page(rows.map((e) => ({ ...e, amount: e.amountCents / 100 })), total, pg));
+});
+
+// ---------- hours ----------
+
+/** A day with more than this many hours logged (all startups together) is listed for an admin to look at. */
+const FLAG_DAY_HOURS = 12;
+
+/**
+ * Entries on suspicious days that no admin has looked at yet: the member logged more than
+ * FLAG_DAY_HOURS on that date. Paged by entry, newest day first.
+ */
+async function flaggedHours(skip: number, take: number) {
+  const days = Prisma.sql`
+    SELECT "memberId", "date" FROM time_logs WHERE status <> 'rejected'
+    GROUP BY 1, 2 HAVING SUM(hours) > ${FLAG_DAY_HOURS}`;
+  const where = Prisma.sql`
+    FROM time_logs l JOIN (${days}) d ON d."memberId" = l."memberId" AND d."date" = l."date"
+    WHERE l.status <> 'rejected' AND l."reviewedAt" IS NULL`;
+  const [count] = await prisma.$queryRaw<{ n: bigint }[]>`SELECT COUNT(*) AS n ${where}`;
+  const ids = take
+    ? (await prisma.$queryRaw<{ id: string }[]>`SELECT l.id ${where} ORDER BY l."date" DESC, l."memberId", l."createdAt" LIMIT ${take} OFFSET ${skip}`).map((r) => r.id)
+    : [];
+  return { ids, total: Number(count?.n ?? 0) };
+}
+
+const hoursQuery = z.object({ view: z.enum(["flagged", "questioned", "all"]).default("flagged") });
+
+adminRouter.get("/hours", requireAdmin, async (req, res) => {
+  const { view } = hoursQuery.parse(req.query);
+  const pg = pageParams(req.query);
+  const include = {
+    member: { select: { id: true, name: true } },
+    project: { select: { slug: true, name: true } },
+  } as const;
+  let rows;
+  let total: number;
+  if (view === "flagged") {
+    const f = await flaggedHours(pg.offset, pg.limit);
+    total = f.total;
+    const found = await prisma.timeLog.findMany({ where: { id: { in: f.ids } }, include });
+    rows = f.ids.map((id) => found.find((r) => r.id === id)!).filter(Boolean);
+  } else {
+    const where = view === "questioned" ? { status: "questioned" as const } : {};
+    [rows, total] = await Promise.all([
+      prisma.timeLog.findMany({ where, include, orderBy: [{ date: "desc" }, { createdAt: "desc" }, { id: "desc" }], ...skipTake(pg) }),
+      prisma.timeLog.count({ where }),
+    ]);
+  }
+  // Each entry's day total (all startups, rejected hours left out), so a 36-hour day stands out.
+  const sums = rows.length
+    ? await prisma.timeLog.groupBy({
+        by: ["memberId", "date"],
+        where: { status: { not: "rejected" }, OR: rows.map((r) => ({ memberId: r.memberId, date: r.date })) },
+        _sum: { hours: true },
+      })
+    : [];
+  const dayTotal = (memberId: string, date: Date) =>
+    sums.find((s) => s.memberId === memberId && s.date.getTime() === date.getTime())?._sum.hours ?? 0;
+  res.json(
+    page(
+      rows.map((r) => ({
+        id: r.id,
+        member: r.member,
+        project: r.project,
+        date: r.date.toISOString().slice(0, 10),
+        hours: r.hours,
+        points: r.points,
+        note: r.note,
+        kind: r.kind,
+        status: r.status,
+        adminNote: r.adminNote,
+        reviewed: r.reviewedAt !== null,
+        dayTotal: round2(dayTotal(r.memberId, r.date)),
+        flagged: dayTotal(r.memberId, r.date) > FLAG_DAY_HOURS,
+      })),
+      total,
+      pg,
+    ),
+  );
+});
+
+const hoursReview = z
+  .object({
+    /** approve: the hours count (with any change); question: points paused and the member is asked; reject: no points. */
+    action: z.enum(["approve", "question", "reject"]),
+    hours: z.number().positive().max(24).optional(),
+    note: z.string().trim().max(1000).default(""),
+  })
+  .refine((b) => b.action === "approve" || b.note, { message: "Write the question or reason for the member", path: ["note"] });
+
+/** An admin approves (optionally changing the hours), questions or rejects any logged hours. The member is told. */
+adminRouter.post("/hours/:id", requireAdmin, async (req, res) => {
+  const viewer = me(req);
+  const body = hoursReview.parse(req.body);
+  const log = await prisma.timeLog.findUnique({ where: { id: String(req.params.id) }, include: { project: { select: { name: true, slug: true } } } });
+  if (!log) throw notFound("Time log entry");
+  if (log.memberId === viewer.id) throw badRequest("You can't review your own hours");
+  const hours = body.hours ?? log.hours;
+  const changed = hours !== log.hours;
+  if (changed && body.action !== "reject") await checkDayTotal(prisma, log.memberId, log.date, hours, log.id);
+  const status = { approve: "approved", question: "questioned", reject: "rejected" }[body.action] as "approved" | "questioned" | "rejected";
+  await prisma.timeLog.update({
+    where: { id: log.id },
+    data: {
+      status,
+      hours,
+      // Same snapshot multipliers (always 1.0 now), so 1 hour stays 1 point.
+      points: round2(hours * log.skillMultiplier * log.tenureMultiplier),
+      adminNote: body.note,
+      reviewedAt: new Date(),
+      approvedById: viewer.id,
+    },
+  });
+  const day = log.date.toISOString().slice(0, 10);
+  const what = `your ${log.hours} h on ${log.project.name} (${day})`;
+  await notify(log.memberId, {
+    kind: "hours",
+    title:
+      body.action === "question"
+        ? `${viewer.name} has a question about ${what}`
+        : body.action === "reject"
+          ? `${viewer.name} rejected ${what}`
+          : changed
+            ? `${viewer.name} changed ${what} to ${hours} h`
+            : `${viewer.name} approved ${what}`,
+    body: body.note || null,
+    href: "/wallet",
+    actorId: viewer.id,
+  });
+  res.status(204).end();
 });
 
 // ---------- startups ----------

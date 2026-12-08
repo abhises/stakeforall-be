@@ -60,6 +60,8 @@ enum LogStatus {
   pending
   approved
   rejected
+  /// An admin asked about these hours; they earn no points until an admin decides.
+  questioned
 }
 
 enum ExpenseStatus {
@@ -471,6 +473,10 @@ model TimeLog {
   tenureMultiplier Float
   points           Float
   status           LogStatus @default(pending)
+  /// The admin's question or reason, shown to the member, when an admin questions, changes or rejects hours.
+  adminNote        String    @default("")
+  /// Set once an admin has looked at a suspicious day, so it leaves the "Needs a look" list.
+  reviewedAt       DateTime?
   approvedById     String?
   approvedBy       Member?   @relation("LogApprover", fields: [approvedById], references: [id])
   createdAt        DateTime  @default(now())
