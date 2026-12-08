@@ -14,7 +14,7 @@ RUN DATABASE_URL=postgresql://build@localhost/build npm run build
 FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production
-# Full node_modules: the Prisma CLI runs `migrate deploy` on each release, and tsx runs the (manual) demo seed.
+# Full node_modules: the Prisma CLI runs `migrate deploy` on each release. (The demo seed refuses to run here: NODE_ENV=production.)
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json prisma.config.ts tsconfig.json ./

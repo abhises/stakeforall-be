@@ -24,6 +24,17 @@ import { workspaceRouter } from "./routes/workspace.js";
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
+  // The API only sends data and pictures: nothing in it should run, be framed or be guessed as another type.
+  app.use((_req, res, next) => {
+    res.set({
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+      "Referrer-Policy": "strict-origin-when-cross-origin",
+      ...(process.env.NODE_ENV === "production" ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
+    });
+    next();
+  });
   // Behind nginx, trust exactly that one hop: the client address is the one nginx appended last to
   // X-Forwarded-For. Trusting every hop ("true") would let anyone pick their own address by sending the
   // header themselves, and so get around every rate limit.

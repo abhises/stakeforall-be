@@ -11,6 +11,11 @@ import { prisma } from "../src/db.js";
 import { calculatePoints } from "../src/domain/points.js";
 import type { ActivityKind, MemberRole } from "../src/generated/prisma/client.js";
 
+// The seed wipes the database first, so it never runs against production.
+if (process.env.NODE_ENV === "production") {
+  throw new Error("The demo seed wipes the database and is for local development only (NODE_ENV=production)");
+}
+
 const SEED_PASSWORD = process.env.SEED_PASSWORD;
 if (!SEED_PASSWORD) throw new Error("Set SEED_PASSWORD in .env (see .env.example)");
 

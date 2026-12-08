@@ -52,7 +52,7 @@ jobs:
       - name: Ship and deploy
         run: |
           ssh server 'mkdir -p ~/stakeforall/incoming'
-          scp deploy/docker-compose.yml deploy/deploy-api.sh deploy/seed-demo.sh server:stakeforall/
+          scp deploy/docker-compose.yml deploy/deploy-api.sh server:stakeforall/
           scp stakeforall-be-${{ github.sha }}.tar.gz server:stakeforall/incoming/
           ssh server "bash ~/stakeforall/deploy-api.sh ${{ github.sha }}"
 
