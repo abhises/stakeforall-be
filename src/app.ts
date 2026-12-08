@@ -14,6 +14,7 @@ import { projectsRouter } from "./routes/projects.js";
 import { publicRouter } from "./routes/public.js";
 import { eventsRouter } from "./routes/events.js";
 import { libraryRouter } from "./routes/library.js";
+import { learningRouter } from "./routes/learning.js";
 import { partnerRouter } from "./routes/partner.js";
 import { searchRouter } from "./routes/search.js";
 import { startupsPublicRouter } from "./routes/startupsPublic.js";
@@ -53,6 +54,7 @@ export function createApp() {
   app.use("/api/pitches", pitchesRouter);
   app.use("/api/community", libraryRouter);
   app.use("/api/community", communityRouter);
+  app.use("/api/learning", learningRouter);
   app.use("/api/events", eventsRouter);
   app.use("/api/partner", partnerRouter);
   app.use("/api/search", searchRouter);

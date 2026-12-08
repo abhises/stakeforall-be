@@ -92,33 +92,63 @@ pitchesRouter.get("/:id", async (req, res) => {
   res.json({
     ...pitchView(pitch, viewer.id, await mySkills(viewer.id)),
     body: pitch.body,
+    problem: pitch.problem,
+    whyNow: pitch.whyNow,
+    prototypeUrl: pitch.prototypeUrl,
+    competitors: pitch.competitors,
+    strengths: pitch.strengths,
+    weaknesses: pitch.weaknesses,
+    opportunities: pitch.opportunities,
+    threats: pitch.threats,
+    extra: pitch.extra,
+    canEdit: pitch.pitchedById === viewer.id,
     canConvert: pitch.pitchedById === viewer.id || viewer.role === "admin",
     comments: comments.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, author: c.member.name, initials: initials(c.member.name) })),
   });
 });
 
-const pitchSchema = z.object({
-  title: z.string().trim().min(1).max(80),
-  summary: z.string().trim().min(1).max(200),
-  body: z.string().trim().max(5000).default(""),
-  needs: z.array(z.enum(SKILL_NAMES as [string, ...string[]])).min(1).max(6),
-  /** The skill the pitcher brings; they count as the first interested person. */
-  mySkill: z.string().min(1).max(60),
+const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
+const longText = z.string().trim().max(3000);
+
+/** Every field of the "New pitch" window is optional; the same fields can be edited later by the pitcher. */
+const pitchFields = {
+  title: z.string().trim().max(80),
+  summary: z.string().trim().max(1500).refine((s) => words(s) <= 150, "Keep it to 150 words"),
+  problem: longText,
+  whyNow: longText,
+  prototypeUrl: z.union([z.literal(""), z.string().trim().max(500).regex(/^https?:\/\/\S+$/i, "Use a link starting with https://")]),
+  competitors: longText,
+  strengths: longText,
+  weaknesses: longText,
+  opportunities: longText,
+  threats: longText,
+  extra: longText,
+  body: z.string().trim().max(5000),
+};
+const pitchEditSchema = z.object(pitchFields).partial();
+const pitchSchema = pitchEditSchema.extend({
+  /** Older clients may still send these; the form no longer asks for them. */
+  needs: z.array(z.enum(SKILL_NAMES as [string, ...string[]])).max(6).default([]),
+  mySkill: z.string().min(1).max(60).optional(),
 });
+
+const UNTITLED = "Untitled pitch";
 
 /** Anyone can pitch an idea, or bring an existing startup to the board. */
 pitchesRouter.post("/", async (req, res) => {
-  const body = pitchSchema.parse(req.body);
+  const { needs, mySkill: named, ...fields } = pitchSchema.parse(req.body);
   const viewer = me(req);
   await requirePermission(prisma, viewer, "pitch_ideas");
+  // The pitcher counts as the first interested person, with the skill they named or their first profile skill.
+  const mySkill = named ?? (await mySkills(viewer.id))[0] ?? "Generalist";
   const pitch = await prisma.pitch.create({
     data: {
-      title: body.title,
-      summary: body.summary,
-      body: body.body,
-      needs: body.needs,
+      ...fields,
+      title: fields.title || UNTITLED,
+      summary: fields.summary ?? "",
+      needs,
       pitchedById: viewer.id,
-      interests: { create: { memberId: viewer.id, skill: body.mySkill } },
+      interests: { create: { memberId: viewer.id, skill: mySkill } },
     },
   });
   await logActivity(prisma, {
@@ -129,6 +159,20 @@ pitchesRouter.post("/", async (req, res) => {
     actorId: viewer.id,
   });
   res.status(201).json({ id: pitch.id });
+});
+
+/** Only the pitcher can edit their pitch, any time after posting. */
+pitchesRouter.patch("/:id", async (req, res) => {
+  const body = pitchEditSchema.parse(req.body);
+  const viewer = me(req);
+  const pitch = await prisma.pitch.findUnique({ where: { id: req.params.id } });
+  if (!pitch) throw notFound("Pitch");
+  if (pitch.pitchedById !== viewer.id) throw new HttpError(403, "Only the person who pitched it can edit this pitch");
+  await prisma.pitch.update({
+    where: { id: pitch.id },
+    data: { ...body, ...(body.title !== undefined ? { title: body.title || UNTITLED } : {}) },
+  });
+  res.json({ ok: true });
 });
 
 async function openPitch(id: string) {

@@ -124,7 +124,7 @@ model Member {
   avatarUpdatedAt  DateTime?
   languages        String[]
   /// How well the member speaks each of `languages`: { "Dutch": "native" }. Levels in src/routes/members.ts.
-  languageLevels   Json     @default("{}")
+  languageLevels   Json       @default("{}")
   /// Hours a week the member has free for new work.
   freeHours        Int        @default(5)
   /// Active months carried in from before the time log. Tenure = this + logged months with 5+ h a week.
@@ -183,6 +183,9 @@ model Member {
   offerRequests     OfferRequest[]
   toolSeats         ToolSeat[]
   signatures        DocumentSignature[]
+  learningPosts     LearningPost[]
+  learningLikes     LearningLike[]
+  learningComments  LearningComment[]
 
   @@map("members")
 }
@@ -363,6 +366,7 @@ model Project {
   openRoles         OpenRole[]
   offers            MarketplaceOffer[]
   documents         Document[]
+  learningPosts     LearningPost[]
 
   @@index([stage])
   @@map("projects")
@@ -403,27 +407,27 @@ model ProjectMembership {
 
 /// Milestone tasks for the current sprint.
 model Task {
-  id            String     @id @default(cuid())
+  id            String      @id @default(cuid())
   projectId     String
-  project       Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project       Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
   title         String
   /// Who is doing it (null = nobody yet).
   ownerId       String?
-  owner         Member?    @relation("TaskOwner", fields: [ownerId], references: [id])
+  owner         Member?     @relation("TaskOwner", fields: [ownerId], references: [id])
   /// Who added it.
   reporterId    String?
-  reporter      Member?    @relation("TaskReporter", fields: [reporterId], references: [id], onDelete: SetNull)
+  reporter      Member?     @relation("TaskReporter", fields: [reporterId], references: [id], onDelete: SetNull)
   /// Rough guess of the hours it takes.
   estimateHours Float?
   /// Details, notes and links; links show up clickable.
-  comment       String     @default("")
-  status        TaskStatus @default(todo)
-  position      Int        @default(0)
-  createdAt     DateTime   @default(now())
+  comment       String      @default("")
+  status        TaskStatus  @default(todo)
+  position      Int         @default(0)
+  createdAt     DateTime    @default(now())
   /// When it went to the Archive (status done or missed), and who did that. Null while open.
   doneAt        DateTime?
   doneById      String?
-  doneBy        Member?    @relation("TaskDoneBy", fields: [doneById], references: [id], onDelete: SetNull)
+  doneBy        Member?     @relation("TaskDoneBy", fields: [doneById], references: [id], onDelete: SetNull)
   events        TaskEvent[]
   /// Hours logged against this task ("Logged so far").
   timeLogs      TimeLog[]
@@ -525,18 +529,28 @@ model ContinuationVote {
 // ---------- pitch board ----------
 
 model Pitch {
-  id          String      @id @default(cuid())
-  title       String
-  summary     String
-  body        String      @default("")
-  needs       String[]
-  pitchedById String
-  pitchedBy   Member      @relation(fields: [pitchedById], references: [id])
-  status      PitchStatus @default(open)
+  id            String      @id @default(cuid())
+  title         String
+  summary       String
+  body          String      @default("")
+  /// The structured pitch from the "New pitch" window; every field is optional.
+  problem       String      @default("")
+  whyNow        String      @default("")
+  prototypeUrl  String      @default("")
+  competitors   String      @default("")
+  strengths     String      @default("")
+  weaknesses    String      @default("")
+  opportunities String      @default("")
+  threats       String      @default("")
+  extra         String      @default("")
+  needs         String[]
+  pitchedById   String
+  pitchedBy     Member      @relation(fields: [pitchedById], references: [id])
+  status        PitchStatus @default(open)
   /// Set once the pitch became a startup.
-  projectId   String?     @unique
-  project     Project?    @relation(fields: [projectId], references: [id])
-  createdAt   DateTime    @default(now())
+  projectId     String?     @unique
+  project       Project?    @relation(fields: [projectId], references: [id])
+  createdAt     DateTime    @default(now())
 
   votes     PitchVote[]
   interests PitchInterest[]
@@ -580,6 +594,55 @@ model PitchComment {
 
   @@index([pitchId])
   @@map("pitch_comments")
+}
+
+// ---------- learning center ----------
+
+/// Learning center: something a member learned, a quick tip, or a screencast of what they can do or plan to build.
+model LearningPost {
+  id          String   @id @default(cuid())
+  title       String
+  description String   @default("")
+  /// Up to 5 links to a video or doc (YouTube, Loom, Google Doc, Notion…).
+  links       String[]
+  /// Free-text tags people can find the post by, e.g. "Outreach", "No-code".
+  skills      String[]
+  /// The startup it's about; null = any project.
+  projectId   String?
+  project     Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  authorId    String
+  author      Member   @relation(fields: [authorId], references: [id])
+  createdAt   DateTime @default(now())
+
+  likes    LearningLike[]
+  comments LearningComment[]
+
+  @@index([createdAt])
+  @@map("learning_posts")
+}
+
+model LearningLike {
+  postId    String
+  post      LearningPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  memberId  String
+  member    Member       @relation(fields: [memberId], references: [id])
+  createdAt DateTime     @default(now())
+
+  @@id([postId, memberId])
+  @@map("learning_likes")
+}
+
+model LearningComment {
+  id        String       @id @default(cuid())
+  postId    String
+  post      LearningPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  memberId  String
+  member    Member       @relation(fields: [memberId], references: [id])
+  body      String
+  createdAt DateTime     @default(now())
+
+  @@index([postId])
+  @@map("learning_comments")
 }
 
 // ---------- community ----------
@@ -683,6 +746,7 @@ enum NotificationKind {
   tool
   review
   account
+  learning
 }
 
 model Notification {
