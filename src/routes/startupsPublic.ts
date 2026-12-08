@@ -67,9 +67,72 @@ startupsPublicRouter.get("/", async (_req, res) => {
         milestone: p.stage === "sprint" || p.stage === "vote" ? p.milestoneTitle : p.nextMilestone || p.milestoneTitle,
         teamSize: p._count.memberships,
         openRoles: p._count.openRoles,
+        websiteUrl: p.websiteUrl || null,
       };
     }),
   );
+});
+
+/** Concepts: open pitches whose pitcher ticked "Share pitch on front page". */
+const conceptSelect = {
+  id: true,
+  title: true,
+  summary: true,
+  problem: true,
+  whyNow: true,
+  prototypeUrl: true,
+  competitors: true,
+  strengths: true,
+  weaknesses: true,
+  opportunities: true,
+  threats: true,
+  extra: true,
+  body: true,
+  createdAt: true,
+  pitchedBy: { select: { name: true } },
+  _count: { select: { interests: true } },
+} as const;
+
+type ConceptRow = Awaited<ReturnType<typeof prisma.pitch.findFirstOrThrow<{ select: typeof conceptSelect }>>>;
+
+const conceptCard = (p: ConceptRow) => ({
+  id: p.id,
+  title: p.title,
+  summary: p.summary,
+  prototypeUrl: p.prototypeUrl || null,
+  interested: p._count.interests,
+  target: RULES.pitchInterestTarget,
+});
+
+startupsPublicRouter.get("/concepts", async (_req, res) => {
+  const rows = await prisma.pitch.findMany({
+    where: { status: "open", showOnWebsite: true },
+    select: conceptSelect,
+    orderBy: { createdAt: "desc" },
+  });
+  res.json(rows.map(conceptCard));
+});
+
+startupsPublicRouter.get("/concepts/:id", async (req, res) => {
+  const p = await prisma.pitch.findFirst({
+    where: { id: String(req.params.id), status: "open", showOnWebsite: true },
+    select: conceptSelect,
+  });
+  if (!p) throw notFound("Concept");
+  res.json({
+    ...conceptCard(p),
+    pitchedBy: p.pitchedBy.name,
+    createdAt: p.createdAt,
+    problem: p.problem,
+    whyNow: p.whyNow,
+    competitors: p.competitors,
+    strengths: p.strengths,
+    weaknesses: p.weaknesses,
+    opportunities: p.opportunities,
+    threats: p.threats,
+    extra: p.extra,
+    body: p.body,
+  });
 });
 
 startupsPublicRouter.get("/:slug", async (req, res) => {

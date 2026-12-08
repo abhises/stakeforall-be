@@ -10,7 +10,7 @@ import { MilestoneType, RULES } from "../config/rules.js";
 import { prisma } from "../db.js";
 import { badRequest, conflict, notFound } from "../middleware/errors.js";
 import { PERMISSIONS, ROLES, permissionMatrix, requirePermission } from "../services/permissions.js";
-import { activeProjectsOf, getProject, getSetting, logActivity, memberCards, projectDetail } from "../services/queries.js";
+import { getProject, getSetting, logActivity, memberCards, projectDetail } from "../services/queries.js";
 import { serializable } from "./projects.js";
 import { removeAvatar } from "../services/imageStore.js";
 import { sendMail } from "../services/mailer.js";
@@ -470,9 +470,6 @@ adminRouter.post("/startups", async (req, res) => {
     if (await tx.project.findUnique({ where: { slug: body.slug } })) throw conflict("That web address is taken", "slug");
     const lead = await tx.member.findUnique({ where: { id: body.leadId } });
     if (!lead || lead.leftAt || lead.role === "observer") throw badRequest("Pick an active member as lead", "leadId");
-    if ((await activeProjectsOf(tx, lead.id)).length >= RULES.maxActiveProjectsPerMember) {
-      throw conflict(`${lead.name} is already on ${RULES.maxActiveProjectsPerMember} startups`, "leadId");
-    }
     const project = await tx.project.create({
       data: {
         slug: body.slug,

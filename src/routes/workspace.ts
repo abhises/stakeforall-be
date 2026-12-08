@@ -44,6 +44,7 @@ workspaceRouter.get("/", async (req, res) => {
       milestoneTitle: project.milestoneTitle,
       description: project.description,
       nextMilestone: project.nextMilestone,
+      websiteUrl: project.websiteUrl,
       isPublic: project.isPublic,
     },
     viewer: { onTeam, isLead },
@@ -156,6 +157,7 @@ workspaceRouter.post("/feedback/:id", async (req, res) => {
 const detailsSchema = z.object({
   description: z.string().trim().max(3000).optional(),
   nextMilestone: z.string().trim().max(200).optional(),
+  websiteUrl: z.union([z.literal(""), z.string().trim().max(300).regex(/^https?:\/\/\S+$/i, "Use a link starting with https://")]).optional(),
 });
 
 workspaceRouter.patch("/details", async (req, res) => {

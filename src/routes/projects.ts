@@ -14,7 +14,6 @@ const eur = (c: number) => `€${(c / 100).toLocaleString("en-GB", { minimumFrac
 import {
   activeMembership,
   activeMonthsOf,
-  activeProjectsOf,
   getProject,
   lifetimePoints,
   logActivity,
@@ -128,7 +127,7 @@ projectsRouter.post("/:slug/channel-request", async (req, res) => {
 
 // ---------- team ----------
 
-const joinSchema = z.object({ weeklyHours: z.number().int().min(RULES.minWeeklyHoursPerProject).max(40).default(5) });
+const joinSchema = z.object({ weeklyHours: z.number().int().min(1).max(168).default(5) });
 
 projectsRouter.post("/:slug/join", async (req, res) => {
   const { weeklyHours } = joinSchema.parse(req.body ?? {});
@@ -140,12 +139,6 @@ projectsRouter.post("/:slug/join", async (req, res) => {
     }
     await requirePermission(tx, member, "join_leave");
     if (await activeMembership(tx, project.id, member.id)) throw conflict("You're already on this team");
-    const teamSize = await tx.projectMembership.count({ where: { projectId: project.id, leftAt: null } });
-    if (teamSize >= RULES.maxTeamSize) throw conflict(`Teams are capped at ${RULES.maxTeamSize} people`);
-    const { maxActiveProjectsPerMember: max, minWeeklyHoursPerProject: min } = RULES;
-    if ((await activeProjectsOf(tx, member.id)).length >= max) {
-      throw conflict(`You're on ${max} startups already, the maximum (${max} × ${min} h a week)`);
-    }
     await tx.projectMembership.create({ data: { projectId: project.id, memberId: member.id, weeklyHours } });
     await logActivity(tx, {
       kind: "member",
@@ -159,7 +152,7 @@ projectsRouter.post("/:slug/join", async (req, res) => {
   await notify(await leadIds(prisma, project.id), {
     kind: "startup",
     title: `${member.name} joined ${project.name}`,
-    body: `Your team now has another ${weeklyHours ?? RULES.minWeeklyHoursPerProject} h a week.`,
+    body: `Your team now has another ${weeklyHours} h a week.`,
     href: `/projects/${project.slug}`,
     actorId: member.id,
   });

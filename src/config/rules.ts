@@ -75,10 +75,12 @@ export const OWNERSHIP = {
 } as const;
 
 export const RULES = {
+  /**
+   * No caps: people join as many projects as they like, for as many hours as they like.
+   * 1 hour is 1 point. This figure only defines an "active month" (≈ 5 h a week).
+   */
   minWeeklyHoursPerProject: 5,
-  maxActiveProjectsPerMember: 4,
   minTeamSize: 5,
-  maxTeamSize: 8,
   minDistinctSkills: 2,
   /** A sprint lasts about 6 months: long enough to really test an idea before deciding to stop it. */
   sprintWeeks: 26,

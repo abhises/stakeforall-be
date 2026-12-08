@@ -8,7 +8,7 @@ import { prisma } from "../db.js";
 import { requirePermission } from "../services/permissions.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import { badRequest, conflict, HttpError, notFound } from "../middleware/errors.js";
-import { activeProjectsOf, initials, logActivity } from "../services/queries.js";
+import { initials, logActivity } from "../services/queries.js";
 import { serializable } from "./projects.js";
 
 export const pitchesRouter = Router();
@@ -101,8 +101,10 @@ pitchesRouter.get("/:id", async (req, res) => {
     opportunities: pitch.opportunities,
     threats: pitch.threats,
     extra: pitch.extra,
+    showOnWebsite: pitch.showOnWebsite,
     canEdit: pitch.pitchedById === viewer.id,
     canConvert: pitch.pitchedById === viewer.id || viewer.role === "admin",
+    canDelete: pitch.pitchedById === viewer.id || viewer.role === "admin",
     comments: comments.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, author: c.member.name, initials: initials(c.member.name) })),
   });
 });
@@ -123,6 +125,7 @@ const pitchFields = {
   opportunities: longText,
   threats: longText,
   extra: longText,
+  showOnWebsite: z.boolean(),
   body: z.string().trim().max(5000),
 };
 const pitchEditSchema = z.object(pitchFields).partial();
@@ -139,8 +142,10 @@ pitchesRouter.post("/", async (req, res) => {
   const { needs, mySkill: named, ...fields } = pitchSchema.parse(req.body);
   const viewer = me(req);
   await requirePermission(prisma, viewer, "pitch_ideas");
-  // The pitcher counts as the first interested person, with the skill they named or their first profile skill.
+  // A member who pitches counts as the first interested person, with the skill they named or their first
+  // profile skill. An admin can pitch without taking part (they can still say they're interested later).
   const mySkill = named ?? (await mySkills(viewer.id))[0] ?? "Generalist";
+  const joins = viewer.role !== "admin";
   const pitch = await prisma.pitch.create({
     data: {
       ...fields,
@@ -148,7 +153,7 @@ pitchesRouter.post("/", async (req, res) => {
       summary: fields.summary ?? "",
       needs,
       pitchedById: viewer.id,
-      interests: { create: { memberId: viewer.id, skill: mySkill } },
+      ...(joins ? { interests: { create: { memberId: viewer.id, skill: mySkill } } } : {}),
     },
   });
   await logActivity(prisma, {
@@ -173,6 +178,36 @@ pitchesRouter.patch("/:id", async (req, res) => {
     data: { ...body, ...(body.title !== undefined ? { title: body.title || UNTITLED } : {}) },
   });
   res.json({ ok: true });
+});
+
+const deleteSchema = z.object({ feedback: z.string().trim().max(2000).default("") });
+
+/**
+ * The pitcher (or an admin) can take a pitch down; votes, interest and comments go with it.
+ * An admin removing someone else's pitch writes feedback, which is sent to the pitcher.
+ */
+pitchesRouter.delete("/:id", async (req, res) => {
+  const { feedback } = deleteSchema.parse(req.body ?? {});
+  const viewer = me(req);
+  const pitch = await prisma.pitch.findUnique({ where: { id: req.params.id } });
+  if (!pitch) throw notFound("Pitch");
+  if (pitch.pitchedById !== viewer.id && viewer.role !== "admin") {
+    throw new HttpError(403, "Only the person who pitched it can delete this pitch");
+  }
+  if (pitch.status === "converted") throw conflict("This pitch is already a startup, so it can't be deleted");
+  const byAdmin = pitch.pitchedById !== viewer.id;
+  if (byAdmin && !feedback) throw badRequest("Tell the pitcher why it's being removed", "feedback");
+  await prisma.pitch.delete({ where: { id: pitch.id } });
+  if (byAdmin) {
+    await notify(pitch.pitchedById, {
+      kind: "pitch",
+      title: `${viewer.name} removed your pitch ${pitch.title}`,
+      body: feedback,
+      href: "/pitches",
+      actorId: viewer.id,
+    });
+  }
+  res.status(204).end();
 });
 
 async function openPitch(id: string) {
@@ -203,7 +238,8 @@ pitchesRouter.post("/:id/interest", async (req, res) => {
   const key = { pitchId_memberId: { pitchId: pitch.id, memberId: viewer.id } };
   const existing = await prisma.pitchInterest.findUnique({ where: key });
   if (existing) {
-    if (pitch.pitchedById === viewer.id) throw badRequest("The pitcher is always on the team");
+    // Members who pitch stay on the team; an admin can pitch without taking part.
+    if (pitch.pitchedById === viewer.id && viewer.role !== "admin") throw badRequest("The pitcher is always on the team");
     await prisma.pitchInterest.delete({ where: key });
     res.json({ interested: false });
     return;
@@ -286,13 +322,8 @@ pitchesRouter.post("/:id/convert", async (req, res) => {
     }
     if (await tx.project.findUnique({ where: { slug: body.slug } })) throw conflict("That web address is taken");
 
-    // People already on 4 startups can't be added; take the first 8 who can.
-    const team: typeof pitch.interests = [];
-    for (const i of pitch.interests) {
-      if (team.length >= RULES.maxTeamSize) break;
-      if ((await activeProjectsOf(tx, i.memberId)).length < RULES.maxActiveProjectsPerMember) team.push(i);
-    }
-    if (team.length < RULES.minTeamSize) throw conflict("Too many interested people are already on 4 startups");
+    // No caps: everyone who said they're in joins the team.
+    const team = pitch.interests;
 
     const created = await tx.project.create({
       data: {
@@ -304,7 +335,11 @@ pitchesRouter.post("/:id/convert", async (req, res) => {
         milestoneDeadline: new Date(Date.now() + RULES.sprintWeeks * 7 * 864e5),
         chatChannel: `#${body.slug}`,
         memberships: {
-          create: team.map((i) => ({ memberId: i.memberId, isLead: i.memberId === pitch.pitchedById })),
+          // The pitcher leads; if they aren't on the team (an admin's pitch), the first person who joined does.
+          create: team.map((i, n) => ({
+            memberId: i.memberId,
+            isLead: team.some((x) => x.memberId === pitch.pitchedById) ? i.memberId === pitch.pitchedById : n === 0,
+          })),
         },
       },
     });

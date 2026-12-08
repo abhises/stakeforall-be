@@ -1,4 +1,4 @@
-import { ACTIVE_MONTH_HOURS, MILESTONE_LABELS, RULES, skillFamily } from "../config/rules.js";
+import { ACTIVE_MONTH_HOURS, MILESTONE_LABELS, skillFamily } from "../config/rules.js";
 import { namesOf } from "./names.js";
 import type { Db } from "../db.js";
 import { round2, sharesOf, skillMultiplier, tenureMultiplier } from "../domain/points.js";
@@ -138,7 +138,6 @@ export async function memberCards(db: Db, members: MemberWithSkills[]) {
         .sort((a, b) => b.multiplier - a.multiplier),
       startups: mine.map((pm) => pm.project),
       startupCount: mine.length,
-      maxStartups: RULES.maxActiveProjectsPerMember,
       activeMonths,
       tenureMultiplier: tenureMultiplier(activeMonths),
       lifetimePoints: round2(own),

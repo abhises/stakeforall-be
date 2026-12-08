@@ -348,6 +348,8 @@ model Project {
   description          String        @default("")
   nextMilestone        String        @default("")
   isPublic             Boolean       @default(true)
+  /// The startup's own website, linked from the public "Our projects" page.
+  websiteUrl           String        @default("")
   /// SHA-256 of the investor room access code; no room when null.
   investorCodeHash     String?
 
@@ -543,6 +545,8 @@ model Pitch {
   opportunities String      @default("")
   threats       String      @default("")
   extra         String      @default("")
+  /// "Share pitch on front page": listed under Concepts on the public "Our projects" page.
+  showOnWebsite Boolean     @default(false)
   needs         String[]
   pitchedById   String
   pitchedBy     Member      @relation(fields: [pitchedById], references: [id])
