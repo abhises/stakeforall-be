@@ -10,8 +10,9 @@ import { MilestoneType, RULES } from "../config/rules.js";
 import { prisma } from "../db.js";
 import { badRequest, conflict, notFound } from "../middleware/errors.js";
 import { PERMISSIONS, ROLES, permissionMatrix, requirePermission } from "../services/permissions.js";
-import { checkDayTotal, getProject, getSetting, logActivity, memberCards, projectDetail } from "../services/queries.js";
+import { getProject, getSetting, MAX_HOURS_PER_DAY, logActivity, memberCards, projectDetail } from "../services/queries.js";
 import { round2 } from "../domain/points.js";
+import { hoursReviewSchema, reviewHours } from "../services/hoursReview.js";
 import { serializable } from "./projects.js";
 import { removeAvatar } from "../services/imageStore.js";
 import { sendMail } from "../services/mailer.js";
@@ -411,17 +412,17 @@ adminRouter.get("/expenses", async (req, res) => {
 
 // ---------- hours ----------
 
-/** A day with more than this many hours logged (all startups together) is listed for an admin to look at. */
-const FLAG_DAY_HOURS = 12;
+/** A day that reaches the daily cap (all startups together) is listed for an admin to look at. */
+const FLAG_DAY_HOURS = MAX_HOURS_PER_DAY;
 
 /**
- * Entries on suspicious days that no admin has looked at yet: the member logged more than
- * FLAG_DAY_HOURS on that date. Paged by entry, newest day first.
+ * Entries on suspicious days that no admin has looked at yet: the member logged FLAG_DAY_HOURS
+ * or more on that date. Paged by entry, newest day first.
  */
 async function flaggedHours(skip: number, take: number) {
   const days = Prisma.sql`
     SELECT "memberId", "date" FROM time_logs WHERE status <> 'rejected'
-    GROUP BY 1, 2 HAVING SUM(hours) > ${FLAG_DAY_HOURS}`;
+    GROUP BY 1, 2 HAVING SUM(hours) >= ${FLAG_DAY_HOURS}`;
   const where = Prisma.sql`
     FROM time_logs l JOIN (${days}) d ON d."memberId" = l."memberId" AND d."date" = l."date"
     WHERE l.status <> 'rejected' AND l."reviewedAt" IS NULL`;
@@ -480,7 +481,7 @@ adminRouter.get("/hours", requireAdmin, async (req, res) => {
         adminNote: r.adminNote,
         reviewed: r.reviewedAt !== null,
         dayTotal: round2(dayTotal(r.memberId, r.date)),
-        flagged: dayTotal(r.memberId, r.date) > FLAG_DAY_HOURS,
+        flagged: dayTotal(r.memberId, r.date) >= FLAG_DAY_HOURS,
       })),
       total,
       pg,
@@ -488,53 +489,9 @@ adminRouter.get("/hours", requireAdmin, async (req, res) => {
   );
 });
 
-const hoursReview = z
-  .object({
-    /** approve: the hours count (with any change); question: points paused and the member is asked; reject: no points. */
-    action: z.enum(["approve", "question", "reject"]),
-    hours: z.number().positive().max(24).optional(),
-    note: z.string().trim().max(1000).default(""),
-  })
-  .refine((b) => b.action === "approve" || b.note, { message: "Write the question or reason for the member", path: ["note"] });
-
-/** An admin approves (optionally changing the hours), questions or rejects any logged hours. The member is told. */
+/** An admin approves (optionally changing the hours), questions or rejects any logged hours, their own too. */
 adminRouter.post("/hours/:id", requireAdmin, async (req, res) => {
-  const viewer = me(req);
-  const body = hoursReview.parse(req.body);
-  const log = await prisma.timeLog.findUnique({ where: { id: String(req.params.id) }, include: { project: { select: { name: true, slug: true } } } });
-  if (!log) throw notFound("Time log entry");
-  const hours = body.hours ?? log.hours;
-  const changed = hours !== log.hours;
-  if (changed && body.action !== "reject") await checkDayTotal(prisma, log.memberId, log.date, hours, log.id);
-  const status = { approve: "approved", question: "questioned", reject: "rejected" }[body.action] as "approved" | "questioned" | "rejected";
-  await prisma.timeLog.update({
-    where: { id: log.id },
-    data: {
-      status,
-      hours,
-      // Same snapshot multipliers (always 1.0 now), so 1 hour stays 1 point.
-      points: round2(hours * log.skillMultiplier * log.tenureMultiplier),
-      adminNote: body.note,
-      reviewedAt: new Date(),
-      approvedById: viewer.id,
-    },
-  });
-  const day = log.date.toISOString().slice(0, 10);
-  const what = `your ${log.hours} h on ${log.project.name} (${day})`;
-  await notify(log.memberId, {
-    kind: "hours",
-    title:
-      body.action === "question"
-        ? `${viewer.name} has a question about ${what}`
-        : body.action === "reject"
-          ? `${viewer.name} rejected ${what}`
-          : changed
-            ? `${viewer.name} changed ${what} to ${hours} h`
-            : `${viewer.name} approved ${what}`,
-    body: body.note || null,
-    href: "/wallet",
-    actorId: viewer.id,
-  });
+  await reviewHours(me(req), String(req.params.id), hoursReviewSchema.parse(req.body));
   res.status(204).end();
 });
 

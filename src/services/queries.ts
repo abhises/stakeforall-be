@@ -218,7 +218,7 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
       orderBy: { createdAt: "asc" },
     }),
     db.timeLog.findMany({
-      where: { projectId: project.id, kind: "hours", status: { in: ["approved", "pending"] } },
+      where: { projectId: project.id, kind: "hours", status: { in: ["approved", "pending", "questioned"] } },
       include: { member: { select: { name: true } }, task: { select: { id: true, title: true } } },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
       take: 100,
@@ -297,6 +297,8 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
       note: l.note,
       task: l.task,
       pending: l.status === "pending",
+      status: l.status,
+      adminNote: l.adminNote,
     })),
     /** Invite to the community Discord server; startup channels inside it are private. */
     discordInvite,
@@ -330,8 +332,8 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
   };
 }
 
-/** A day has 24 hours: what a member has logged on one date, on every startup (rejected hours don't count). */
-export const MAX_HOURS_PER_DAY = 24;
+/** At most 10 hours a day: what a member has logged on one date, on every startup (rejected hours don't count). */
+export const MAX_HOURS_PER_DAY = 10;
 
 export async function checkDayTotal(db: Db, memberId: string, date: Date, adding: number, ignoreLogId?: string) {
   const { _sum } = await db.timeLog.aggregate({
@@ -343,7 +345,7 @@ export async function checkDayTotal(db: Db, memberId: string, date: Date, adding
     const left = Math.max(0, MAX_HOURS_PER_DAY - already);
     throw new HttpError(
       400,
-      `That would make ${already + adding} h on ${date.toISOString().slice(0, 10)}. A day has ${MAX_HOURS_PER_DAY} hours${already ? ` and ${already} h are already logged` : ""}, so at most ${left} h more.`,
+      `That would make ${already + adding} h on ${date.toISOString().slice(0, 10)}. You can log at most ${MAX_HOURS_PER_DAY} h a day${already ? ` and ${already} h are already logged` : ""}, so at most ${left} h more.`,
       "hours",
     );
   }

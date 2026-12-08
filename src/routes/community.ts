@@ -8,7 +8,7 @@ import { prisma } from "../db.js";
 import { requirePermission } from "../services/permissions.js";
 import { calculatePoints } from "../domain/points.js";
 import { badRequest, conflict, HttpError, notFound } from "../middleware/errors.js";
-import { activeMonthsOf, checkDayTotal, getProject, initials, lifetimePoints, logActivity, totalOf } from "../services/queries.js";
+import { activeMonthsOf, checkDayTotal, getProject, MAX_HOURS_PER_DAY, initials, lifetimePoints, logActivity, totalOf } from "../services/queries.js";
 
 export const communityRouter = Router();
 
@@ -155,7 +155,7 @@ const helpSchema = z.object({
   project: z.string().min(1).max(80),
   skill: z.enum(SKILL_NAMES as [string, ...string[]]),
   title: z.string().trim().min(1).max(200),
-  hours: z.number().positive().max(16),
+  hours: z.number().positive().max(MAX_HOURS_PER_DAY, `At most ${MAX_HOURS_PER_DAY} h`),
 });
 
 communityRouter.post("/help", async (req, res) => {

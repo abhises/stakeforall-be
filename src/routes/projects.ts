@@ -9,12 +9,14 @@ import { Prisma, type Member, type Project } from "../generated/prisma/client.js
 import { HttpError, badRequest, conflict, notFound } from "../middleware/errors.js";
 import { can, requirePermission, type Permission } from "../services/permissions.js";
 import { adminIds, leadIds, notify, teamIds } from "../services/notifications.js";
+import { hoursReviewSchema, reviewHours } from "../services/hoursReview.js";
 
 const eur = (c: number) => `€${(c / 100).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 import {
   activeMembership,
   activeMonthsOf,
   checkDayTotal,
+  MAX_HOURS_PER_DAY,
   getProject,
   lifetimePoints,
   logActivity,
@@ -426,7 +428,7 @@ projectsRouter.delete("/:slug/tasks/:taskId", async (req, res) => {
 // ---------- time log ----------
 
 const logSchema = z.object({
-  hours: z.number().positive().max(24),
+  hours: z.number().positive().max(MAX_HOURS_PER_DAY, `At most ${MAX_HOURS_PER_DAY} h a day`),
   date: z.iso.date(),
   note: z.string().trim().max(2000).default(""),
   /** Optional: the task the hours went into. */
@@ -507,6 +509,23 @@ projectsRouter.post("/:slug/timelogs/:logId/decision", async (req, res) => {
     href: approve ? "/wallet" : `/projects/${project.slug}`,
     actorId: member.id,
   });
+  res.json(await projectDetail(prisma, project, member.id));
+});
+
+/**
+ * The lead (or an admin) reviews any hours on the startup, like the admin Hours page: approve, change,
+ * question or reject. A lead can't review their own hours; an admin can.
+ */
+projectsRouter.post("/:slug/timelogs/:logId/review", async (req, res) => {
+  const body = hoursReviewSchema.parse(req.body);
+  const member = me(req);
+  const project = await getProject(prisma, req.params.slug);
+  await requireLead(prisma, project, member, "approve_hours");
+  if (member.role !== "admin") {
+    const log = await prisma.timeLog.findFirst({ where: { id: req.params.logId, projectId: project.id }, select: { memberId: true } });
+    if (log?.memberId === member.id) throw badRequest("You can't review your own hours");
+  }
+  await reviewHours(member, String(req.params.logId), body, project.id);
   res.json(await projectDetail(prisma, project, member.id));
 });
 
