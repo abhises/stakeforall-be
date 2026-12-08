@@ -37,7 +37,8 @@ services:
       DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}?schema=public
       PORT: "4000"
       NODE_ENV: production
-      TRUST_PROXY: "true"
+      # One proxy in front (nginx on the host); see trustProxy() in src/app.ts.
+      TRUST_PROXY: "1"
       NODE_OPTIONS: --max-old-space-size=160
       MALLOC_ARENA_MAX: "2"
     mem_limit: 256m

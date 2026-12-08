@@ -24,7 +24,10 @@ import { workspaceRouter } from "./routes/workspace.js";
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
-  app.set("trust proxy", process.env.TRUST_PROXY === "true");
+  // Behind nginx, trust exactly that one hop: the client address is the one nginx appended last to
+  // X-Forwarded-For. Trusting every hop ("true") would let anyone pick their own address by sending the
+  // header themselves, and so get around every rate limit.
+  app.set("trust proxy", trustProxy(process.env.TRUST_PROXY));
   // The web app sends the session cookie, so CORS must allow credentials from known origins only.
   app.use(cors({ origin: (process.env.CORS_ORIGIN ?? "http://localhost:3000").split(","), credentials: true }));
   // Small JSON bodies everywhere, except the blog and site-text admin, which take larger ones after the admin check.
@@ -62,4 +65,12 @@ export function createApp() {
   app.use(notFoundHandler);
   app.use(errorHandler);
   return app;
+}
+
+/** TRUST_PROXY: a hop count ("1"). "true" is treated as one hop, never as "trust everything". */
+export function trustProxy(value: string | undefined): number | false {
+  if (!value || value === "false" || value === "0") return false;
+  if (value === "true") return 1;
+  const hops = Number(value);
+  return Number.isInteger(hops) && hops > 0 ? hops : false;
 }
