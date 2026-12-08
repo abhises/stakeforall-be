@@ -102,7 +102,7 @@ pitchesRouter.get("/:id", async (req, res) => {
     threats: pitch.threats,
     extra: pitch.extra,
     showOnWebsite: pitch.showOnWebsite,
-    canEdit: pitch.pitchedById === viewer.id,
+    canEdit: pitch.pitchedById === viewer.id || viewer.role === "admin",
     canConvert: pitch.pitchedById === viewer.id || viewer.role === "admin",
     canDelete: pitch.pitchedById === viewer.id || viewer.role === "admin",
     comments: comments.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, author: c.member.name, initials: initials(c.member.name) })),
@@ -166,17 +166,27 @@ pitchesRouter.post("/", async (req, res) => {
   res.status(201).json({ id: pitch.id });
 });
 
-/** Only the pitcher can edit their pitch, any time after posting. */
+/** The pitcher can edit their pitch any time after posting; so can an admin, and the pitcher is told. */
 pitchesRouter.patch("/:id", async (req, res) => {
   const body = pitchEditSchema.parse(req.body);
   const viewer = me(req);
   const pitch = await prisma.pitch.findUnique({ where: { id: req.params.id } });
   if (!pitch) throw notFound("Pitch");
-  if (pitch.pitchedById !== viewer.id) throw new HttpError(403, "Only the person who pitched it can edit this pitch");
-  await prisma.pitch.update({
+  if (pitch.pitchedById !== viewer.id && viewer.role !== "admin") {
+    throw new HttpError(403, "Only the person who pitched it can edit this pitch");
+  }
+  const updated = await prisma.pitch.update({
     where: { id: pitch.id },
     data: { ...body, ...(body.title !== undefined ? { title: body.title || UNTITLED } : {}) },
   });
+  if (pitch.pitchedById !== viewer.id) {
+    await notify(pitch.pitchedById, {
+      kind: "pitch",
+      title: `${viewer.name} edited your pitch ${updated.title}`,
+      href: `/pitches/${pitch.id}`,
+      actorId: viewer.id,
+    });
+  }
   res.json({ ok: true });
 });
 
