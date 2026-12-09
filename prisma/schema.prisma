@@ -41,7 +41,8 @@ enum MilestoneType {
   working_prototype
 }
 
-/// todo = "Open" and in_progress are on the Tasks tab; done (and missed = dropped) are in the Archive.
+/// Open → In progress → Done. A task leaves the Tasks tab only when someone archives it (archivedAt).
+/// missed = dropped (older tasks only).
 enum TaskStatus {
   todo
   in_progress
@@ -153,6 +154,10 @@ model Member {
   tasks             Task[]              @relation("TaskOwner")
   tasksReported     Task[]              @relation("TaskReporter")
   tasksFinished     Task[]              @relation("TaskDoneBy")
+  taskComments      TaskComment[]       @relation("TaskCommentAuthor")
+  projectLinks      ProjectLink[]       @relation("ProjectLinkAddedBy")
+  projectLog        ProjectLog[]        @relation("ProjectLogActor")
+  projectLogOwned   ProjectLog[]        @relation("ProjectLogItemOwner")
   taskEvents        TaskEvent[]
   avatar            MemberAvatar?
   passwordTokens    PasswordToken[]
@@ -368,6 +373,8 @@ model Project {
   experiments       Experiment[]
   feedback          Feedback[]
   openRoles         OpenRole[]
+  links             ProjectLink[]
+  log               ProjectLog[]
   offers            MarketplaceOffer[]
   documents         Document[]
   learningPosts     LearningPost[]
@@ -410,29 +417,46 @@ model ProjectMembership {
 }
 
 /// Milestone tasks for the current sprint.
+enum TaskPriority {
+  high
+  medium
+  low
+  trivial
+}
+
 model Task {
-  id            String      @id @default(cuid())
+  id            String        @id @default(cuid())
   projectId     String
-  project       Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project       Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
   title         String
   /// Who is doing it (null = nobody yet).
   ownerId       String?
-  owner         Member?     @relation("TaskOwner", fields: [ownerId], references: [id])
+  owner         Member?       @relation("TaskOwner", fields: [ownerId], references: [id])
   /// Who added it.
   reporterId    String?
-  reporter      Member?     @relation("TaskReporter", fields: [reporterId], references: [id], onDelete: SetNull)
+  reporter      Member?       @relation("TaskReporter", fields: [reporterId], references: [id], onDelete: SetNull)
   /// Rough guess of the hours it takes.
   estimateHours Float?
   /// Details, notes and links; links show up clickable.
-  comment       String      @default("")
-  status        TaskStatus  @default(todo)
-  position      Int         @default(0)
-  createdAt     DateTime    @default(now())
-  /// When it went to the Archive (status done or missed), and who did that. Null while open.
+  comment       String        @default("")
+  status        TaskStatus    @default(todo)
+  priority      TaskPriority  @default(medium)
+  /// Skills and languages the task needs, shown as tags and used by the filters.
+  skills        String[]      @default([])
+  languages     String[]      @default([])
+  dueDate       DateTime?     @db.Date
+  /// On the Task backlog instead of the Tasks tab.
+  inBacklog     Boolean       @default(false)
+  /// In the Archive since then (null = still on Tasks or the backlog).
+  archivedAt    DateTime?
+  position      Int           @default(0)
+  createdAt     DateTime      @default(now())
+  /// When it was marked done (or dropped), and by whom.
   doneAt        DateTime?
   doneById      String?
-  doneBy        Member?     @relation("TaskDoneBy", fields: [doneById], references: [id], onDelete: SetNull)
+  doneBy        Member?       @relation("TaskDoneBy", fields: [doneById], references: [id], onDelete: SetNull)
   events        TaskEvent[]
+  comments      TaskComment[]
   /// Hours logged against this task ("Logged so far").
   timeLogs      TimeLog[]
 
@@ -452,6 +476,20 @@ model TaskEvent {
 
   @@index([taskId, createdAt])
   @@map("task_events")
+}
+
+/// A comment in the task panel.
+model TaskComment {
+  id        String   @id @default(cuid())
+  taskId    String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  authorId  String?
+  author    Member?  @relation("TaskCommentAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  body      String
+  createdAt DateTime @default(now())
+
+  @@index([taskId, createdAt])
+  @@map("task_comments")
 }
 
 /// The points ledger. Multipliers are snapshotted when logged; only approved rows count.
@@ -826,14 +864,20 @@ model RoadmapItem {
   ownerId   String?
   owner     Member?       @relation(fields: [ownerId], references: [id], onDelete: SetNull)
   isPublic  Boolean       @default(false)
+  /// Target month, "2027-01"; empty = just an idea.
+  target    String        @default("")
+  /// Shown as Done since then.
+  doneAt    DateTime?
   position  Int           @default(0)
   createdAt DateTime      @default(now())
 
   @@map("roadmap_items")
 }
 
+/// running or finished; worked and failed are from before the project-page redesign (shown as Finished).
 enum ExperimentStatus {
   running
+  finished
   worked
   failed
 }
@@ -843,11 +887,14 @@ model Experiment {
   projectId String
   project   Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
   title     String
+  /// The hypothesis: "We believe that … will lead to …".
   belief    String
-  test      String
-  success   String
+  test      String           @default("")
+  success   String           @default("")
   status    ExperimentStatus @default(running)
+  /// The result.
   learned   String           @default("")
+  startedOn DateTime?        @db.Date
   ownerId   String
   owner     Member           @relation(fields: [ownerId], references: [id])
   createdAt DateTime         @default(now())
@@ -856,24 +903,66 @@ model Experiment {
   @@map("experiments")
 }
 
+/// new or handled; task_created counts as handled.
 enum FeedbackStatus {
   new
+  handled
   task_created
   archived
 }
 
 model Feedback {
-  id        String         @id @default(cuid())
-  projectId String
-  project   Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  quote     String
-  source    String         @default("Customer")
-  channel   String         @default("Email")
-  tag       String         @default("")
-  status    FeedbackStatus @default(new)
-  createdAt DateTime       @default(now())
+  id         String         @id @default(cuid())
+  projectId  String
+  project    Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  quote      String
+  source     String         @default("Customer")
+  channel    String         @default("Email")
+  tag        String         @default("")
+  status     FeedbackStatus @default(new)
+  /// The day it came in (defaults to when it was added).
+  receivedOn DateTime?      @db.Date
+  createdAt  DateTime       @default(now())
 
   @@map("feedback")
+}
+
+/// The project's Log tab: everything that happens, newest first. Written by the server, never edited.
+model ProjectLog {
+  id          String   @id @default(cuid())
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  actorId     String?
+  actor       Member?  @relation("ProjectLogActor", fields: [actorId], references: [id], onDelete: SetNull)
+  /// tasks, backlog, hours, team, experiments, roadmap, documents, feedback or project.
+  area        String
+  /// What happened, after the person's name. **Bold** marks names of things.
+  text        String
+  /// Set when someone changed another person's item: whose it was.
+  itemOwnerId String?
+  itemOwner   Member?  @relation("ProjectLogItemOwner", fields: [itemOwnerId], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+
+  @@index([projectId, createdAt])
+  @@map("project_log")
+}
+
+/// Documents tab: links to the team's docs, sheets, slides or files.
+model ProjectLink {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name      String
+  /// Doc, PDF, Sheet, Slides, Design, Link…
+  type      String   @default("Doc")
+  url       String
+  addedById String?
+  addedBy   Member?  @relation("ProjectLinkAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([projectId, updatedAt])
+  @@map("project_links")
 }
 
 model OpenRole {

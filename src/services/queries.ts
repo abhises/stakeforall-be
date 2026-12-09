@@ -247,6 +247,7 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
   const recentTotal = [...recentBy.values()].reduce((a, b) => a + b, 0);
   const doneTasks = tasks.filter((t) => t.status === "done").length;
   const viewer = memberships.find((pm) => pm.memberId === viewerId);
+  const viewerIsAdmin = (await db.member.findUnique({ where: { id: viewerId }, select: { role: true } }))?.role === "admin";
   const channelRequest = await db.channelRequest.findUnique({ where: { projectId_memberId: { projectId: project.id, memberId: viewerId } }, select: { createdAt: true } });
   const weight = (id: string) => lifetime.get(id) ?? 0;
 
@@ -282,6 +283,12 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
       reporter: t.reporter,
       estimateHours: t.estimateHours,
       comment: t.comment,
+      priority: t.priority,
+      skills: t.skills,
+      languages: t.languages,
+      dueDate: t.dueDate,
+      inBacklog: t.inBacklog,
+      archivedAt: t.archivedAt,
       createdAt: t.createdAt,
       doneAt: t.doneAt,
       doneBy: t.doneBy ?? t.owner,
@@ -311,9 +318,11 @@ export async function projectDetail(db: Db, project: Project, viewerId: string) 
     teamWeeklyHours: weeklyCommitment,
     skillFamilies: new Set(team.map((t) => skillFamily(t.skill))).size,
     viewer: { onTeam: !!viewer, isLead: !!viewer?.isLead, channelRequested: !!channelRequest },
-    pendingLogs: viewer?.isLead
+    /** Hours waiting for a teammate: anyone on the team (or an admin) approves them, except whoever logged them. */
+    pendingLogs: viewer || viewerIsAdmin
       ? pending.map((l) => ({
           id: l.id,
+          memberId: l.memberId,
           memberName: l.member.name,
           date: l.date,
           hours: l.hours,

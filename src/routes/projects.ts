@@ -10,10 +10,12 @@ import { HttpError, badRequest, conflict, notFound } from "../middleware/errors.
 import { can, requirePermission, type Permission } from "../services/permissions.js";
 import { adminIds, leadIds, notify, teamIds } from "../services/notifications.js";
 import { hoursReviewSchema, reviewHours } from "../services/hoursReview.js";
+import { b, hoursText, projectLog } from "../services/projectLog.js";
 
 const eur = (c: number) => `€${(c / 100).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 import {
   activeMembership,
+  avatarUrlOf,
   activeMonthsOf,
   checkDayTotal,
   MAX_HOURS_PER_DAY,
@@ -143,6 +145,7 @@ projectsRouter.post("/:slug/join", async (req, res) => {
     await requirePermission(tx, member, "join_leave");
     if (await activeMembership(tx, project.id, member.id)) throw conflict("You're already on this team");
     await tx.projectMembership.create({ data: { projectId: project.id, memberId: member.id, weeklyHours } });
+    await projectLog(tx, { projectId: project.id, actorId: member.id, area: "team", text: `joined the team (${weeklyHours} h a week)` });
     await logActivity(tx, {
       kind: "member",
       text: `${member.name} joined ${project.name}.`,
@@ -169,6 +172,7 @@ projectsRouter.post("/:slug/leave", async (req, res) => {
   const pm = await requireTeam(prisma, project, member);
   await requirePermission(prisma, member, "join_leave");
   await prisma.projectMembership.update({ where: { id: pm.id }, data: { leftAt: new Date(), isLead: false } });
+  await projectLog(prisma, { projectId: project.id, actorId: member.id, area: "team", text: "left the team" });
   res.json(await projectDetail(prisma, project, member.id));
 });
 
@@ -227,6 +231,14 @@ projectsRouter.post("/:slug/stage", async (req, res) => {
       linkLabel: "Open",
       actorId: member.id,
     });
+    const stageLine = {
+      continuing: `marked the milestone ${b(project.milestoneTitle)} as hit`,
+      vote: `marked the milestone ${b(project.milestoneTitle)} as missed and opened a vote`,
+      sprint: `started sprint ${project.sprintNumber + 1}: ${b(body.milestoneTitle ?? "")}`,
+      company: "spun the startup out as a company",
+      stopped: "stopped the startup",
+    }[body.stage];
+    await projectLog(tx, { projectId: project.id, actorId: member.id, area: "project", text: stageLine });
     return { project: await tx.project.update({ where: { id: project.id }, data }), text };
   });
   await notify(await teamIds(prisma, updated.project.id), {
@@ -263,7 +275,7 @@ projectsRouter.post("/:slug/continuation-votes", async (req, res) => {
 });
 
 // ---------- tasks ----------
-// Kept deliberately simple: anyone on the team adds tasks, picks them up and closes them.
+// Anyone on the team adds tasks, picks them up, moves them through Open → In progress → Done and archives them.
 
 /** Team members (and admins) may work with the project's tasks. */
 async function requireTeamOrAdmin(db: Db, project: Project, member: Member) {
@@ -276,10 +288,14 @@ async function requireOnTeam(db: Db, projectId: string, memberId: string | null 
 }
 
 const STATUS_LABEL = { todo: "Open", in_progress: "In progress", done: "Done", missed: "Dropped" } as const;
-const isArchived = (st: string) => st === "done" || st === "missed";
+const PRIORITY_LABEL = { high: "High", medium: "Medium", low: "Low", trivial: "Trivial" } as const;
 
 /** A line in the task's history, e.g. "changed the status to In progress" (shown after the person's name). */
 const taskEvent = (db: Db, taskId: string, actorId: string, text: string) => db.taskEvent.create({ data: { taskId, actorId, text } });
+
+const tagList = z.array(z.string().trim().min(1).max(60)).max(12);
+const dueDate = z.iso.date().nullable();
+const day = (d: string | null | undefined) => (d ? new Date(`${d}T00:00:00Z`) : d);
 
 const taskSchema = z.object({
   title: z.string().trim().min(1).max(200),
@@ -289,6 +305,11 @@ const taskSchema = z.object({
   reporterId: z.string().min(1).nullable().optional(),
   estimateHours: z.number().positive().max(500).nullable().default(null),
   status: z.enum(["todo", "in_progress"]).default("todo"),
+  priority: z.enum(["high", "medium", "low", "trivial"]).default("medium"),
+  skills: tagList.default([]),
+  languages: tagList.default([]),
+  dueDate: dueDate.default(null),
+  inBacklog: z.boolean().default(false),
 });
 
 projectsRouter.post("/:slug/tasks", async (req, res) => {
@@ -310,10 +331,21 @@ projectsRouter.post("/:slug/tasks", async (req, res) => {
         reporterId,
         estimateHours: body.estimateHours,
         status: body.status,
+        priority: body.priority,
+        skills: body.skills,
+        languages: body.languages,
+        dueDate: day(body.dueDate),
+        inBacklog: body.inBacklog,
         position: count,
       },
     });
-    await taskEvent(tx, task.id, member.id, "created the task");
+    await taskEvent(tx, task.id, member.id, body.inBacklog ? "created the task in the backlog" : "created the task");
+    await projectLog(tx, {
+      projectId: project.id,
+      actorId: member.id,
+      area: body.inBacklog ? "backlog" : "tasks",
+      text: body.inBacklog ? `added ${b(task.title)} to the backlog` : `created the task ${b(task.title)}`,
+    });
   });
   if (body.ownerId && body.ownerId !== member.id) {
     await notify(body.ownerId, {
@@ -327,7 +359,7 @@ projectsRouter.post("/:slug/tasks", async (req, res) => {
   res.status(201).json(await projectDetail(prisma, project, member.id));
 });
 
-/** One task with its history and the hours logged on it, for the task window. */
+/** One task with its history, comments and the hours logged on it, for the task panel. */
 projectsRouter.get("/:slug/tasks/:taskId", async (req, res) => {
   const project = await getProject(prisma, req.params.slug);
   const task = await prisma.task.findFirst({
@@ -337,15 +369,22 @@ projectsRouter.get("/:slug/tasks/:taskId", async (req, res) => {
       reporter: { select: { id: true, name: true } },
       doneBy: { select: { id: true, name: true } },
       events: { include: { actor: { select: { id: true, name: true } } }, orderBy: { createdAt: "asc" } },
+      comments: { include: { author: { select: { id: true, name: true } } }, orderBy: { createdAt: "asc" } },
+      timeLogs: {
+        where: { status: { in: ["approved", "pending", "questioned"] } },
+        include: { member: { select: { name: true } } },
+        orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+      },
     },
   });
   if (!task) throw notFound("Task");
-  const logged = await prisma.timeLog.aggregate({ where: { taskId: task.id, status: { in: ["approved", "pending"] } }, _sum: { hours: true } });
-  const { events, ...rest } = task;
+  const { events, comments, timeLogs, ...rest } = task;
   res.json({
     ...rest,
-    loggedHours: logged._sum.hours ?? 0,
+    loggedHours: round2(timeLogs.filter((l) => l.status !== "questioned").reduce((a, l) => a + l.hours, 0)),
     events: events.map((e) => ({ id: e.id, text: e.text, actor: e.actor, createdAt: e.createdAt })),
+    comments: comments.map((c) => ({ id: c.id, body: c.body, author: c.author, createdAt: c.createdAt })),
+    hours: timeLogs.map((l) => ({ id: l.id, memberName: l.member.name, date: l.date, hours: l.hours, note: l.note, status: l.status })),
   });
 });
 
@@ -357,10 +396,86 @@ const taskUpdateSchema = z
     ownerId: z.string().min(1).nullable().optional(),
     reporterId: z.string().min(1).nullable().optional(),
     estimateHours: z.number().positive().max(500).nullable().optional(),
+    priority: z.enum(["high", "medium", "low", "trivial"]).optional(),
+    skills: tagList.optional(),
+    languages: tagList.optional(),
+    dueDate: dueDate.optional(),
+    inBacklog: z.boolean().optional(),
+    archived: z.boolean().optional(),
   })
   .refine((b) => Object.keys(b).length > 0, "Nothing to change");
 
-/** Edit a task. Done or dropped tasks go to the Archive; setting them back to Open restores them. */
+type TaskUpdate = z.infer<typeof taskUpdateSchema>;
+type TaskRow = Prisma.TaskGetPayload<{ include: { owner: { select: { name: true } } } }>;
+
+/** The changes and history lines for one task. Shared by single edits and bulk actions. */
+async function applyTaskUpdate(tx: Db, task: TaskRow, body: TaskUpdate, member: Member) {
+  const { archived, dueDate: due, ...fields } = body;
+  const data: Prisma.TaskUncheckedUpdateInput = { ...fields };
+  if (due !== undefined) data.dueDate = day(due);
+  /** [the task's history line, the project Log line] */
+  const events: [string, string][] = [];
+  const t = b(body.title ?? task.title);
+  if (body.status && body.status !== task.status) {
+    const finished = (st: string) => st === "done" || st === "missed";
+    if (finished(body.status)) {
+      data.doneAt = new Date();
+      data.doneById = member.id;
+      events.push(body.status === "done" ? ["marked it done", `marked ${t} as done`] : ["dropped it", `dropped ${t}`]);
+    } else {
+      if (finished(task.status)) {
+        data.doneAt = null;
+        data.doneById = null;
+      }
+      events.push([`changed the status to ${STATUS_LABEL[body.status]}`, `changed the status of ${t} to ${STATUS_LABEL[body.status]}`]);
+    }
+  }
+  if (archived !== undefined && archived !== !!task.archivedAt) {
+    data.archivedAt = archived ? new Date() : null;
+    if (!archived) data.inBacklog = body.inBacklog ?? false;
+    events.push(archived ? ["archived it", `archived ${t}`] : ["restored it from the Archive", `restored ${t} from the Archive`]);
+  }
+  if (body.inBacklog !== undefined && body.inBacklog !== task.inBacklog && archived === undefined) {
+    events.push(body.inBacklog ? ["moved it to the backlog", `moved ${t} to the backlog`] : ["moved it to the tasks", `moved ${t} to the tasks`]);
+  }
+  if (body.ownerId !== undefined && body.ownerId !== task.ownerId) {
+    if (body.ownerId === member.id) events.push(["picked it up", `picked up ${t}`]);
+    else if (body.ownerId) {
+      const who = (await tx.member.findUnique({ where: { id: body.ownerId }, select: { name: true } }))?.name ?? "someone";
+      events.push([`gave it to ${who}`, `gave ${t} to ${who}`]);
+    } else events.push([`unassigned ${task.owner?.name ?? "it"}`, task.owner ? `unassigned ${task.owner.name} from ${t}` : `unassigned ${t}`]);
+  }
+  if (body.priority && body.priority !== task.priority) {
+    events.push([`set the priority to ${PRIORITY_LABEL[body.priority]}`, `changed the priority of ${t} from ${PRIORITY_LABEL[task.priority]} to ${PRIORITY_LABEL[body.priority]}`]);
+  }
+  const edited =
+    (body.title !== undefined && body.title !== task.title) ||
+    (body.comment !== undefined && body.comment !== task.comment) ||
+    (body.estimateHours !== undefined && body.estimateHours !== task.estimateHours) ||
+    (body.skills !== undefined && body.skills.join() !== task.skills.join()) ||
+    (body.languages !== undefined && body.languages.join() !== task.languages.join()) ||
+    (due !== undefined && (due ?? "") !== (task.dueDate?.toISOString().slice(0, 10) ?? ""));
+  if (edited) events.push(["edited the task", `edited ${t}`]);
+  await tx.task.update({ where: { id: task.id }, data });
+  const inBacklog = data.inBacklog !== undefined ? !!data.inBacklog : task.inBacklog;
+  for (const [history, line] of events) {
+    await taskEvent(tx, task.id, member.id, history);
+    await projectLog(tx, { projectId: task.projectId, actorId: member.id, area: inBacklog ? "backlog" : "tasks", text: line, itemOwnerId: task.ownerId });
+  }
+}
+
+async function notifyNewOwner(project: Project, member: Member, ownerId: string | null | undefined, previous: string | null, title: string) {
+  if (!ownerId || ownerId === previous || ownerId === member.id) return;
+  await notify(ownerId, {
+    kind: "task",
+    title: `${member.name} gave you a task on ${project.name}`,
+    body: title,
+    href: `/projects/${project.slug}?tab=tasks`,
+    actorId: member.id,
+  });
+}
+
+/** Edit a task: its fields, status (Open → In progress → Done), the backlog and the Archive. */
 projectsRouter.patch("/:slug/tasks/:taskId", async (req, res) => {
   const body = taskUpdateSchema.parse(req.body);
   const member = me(req);
@@ -370,48 +485,74 @@ projectsRouter.patch("/:slug/tasks/:taskId", async (req, res) => {
   await requireTeamOrAdmin(prisma, project, member);
   await requireOnTeam(prisma, project.id, body.ownerId);
   if (body.reporterId && body.reporterId !== task.reporterId && body.reporterId !== member.id) await requireOnTeam(prisma, project.id, body.reporterId);
+  await prisma.$transaction((tx) => applyTaskUpdate(tx, task, body, member));
+  await notifyNewOwner(project, member, body.ownerId, task.ownerId, body.title ?? task.title);
+  res.json(await projectDetail(prisma, project, member.id));
+});
 
-  const events: string[] = [];
-  const data: Prisma.TaskUncheckedUpdateInput = { ...body };
-  if (body.status && body.status !== task.status) {
-    const was = isArchived(task.status);
-    const now = isArchived(body.status);
-    if (now && !was) {
-      data.doneAt = new Date();
-      data.doneById = member.id;
-      events.push(body.status === "done" ? "marked it done and archived it" : "dropped it and archived it");
-    } else if (!now && was) {
-      data.doneAt = null;
-      data.doneById = null;
-      events.push(`restored it to the tasks (${STATUS_LABEL[body.status]})`);
-    } else {
-      events.push(`changed the status to ${STATUS_LABEL[body.status]}`);
+const bulkTaskSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(200),
+  action: z.enum(["todo", "in_progress", "done", "backlog", "tasks", "archive", "restore", "delete"]),
+});
+
+/** The bulk action bar: the same change for every ticked task. */
+projectsRouter.post("/:slug/tasks/bulk", async (req, res) => {
+  const { ids, action } = bulkTaskSchema.parse(req.body);
+  const member = me(req);
+  const project = await getProject(prisma, req.params.slug);
+  await requireTeamOrAdmin(prisma, project, member);
+  const tasks = await prisma.task.findMany({ where: { id: { in: ids }, projectId: project.id }, include: { owner: { select: { name: true } } } });
+  if (action === "delete") {
+    const isLead = member.role === "admin" || !!(await activeMembership(prisma, project.id, member.id))?.isLead;
+    if (!isLead && tasks.some((t) => t.reporterId !== member.id)) {
+      await requireLead(prisma, project, member, "edit_all_tasks");
     }
-  }
-  if (body.ownerId !== undefined && body.ownerId !== task.ownerId) {
-    if (body.ownerId === member.id) events.push("picked it up");
-    else if (body.ownerId) {
-      const who = await prisma.member.findUnique({ where: { id: body.ownerId }, select: { name: true } });
-      events.push(`gave it to ${who?.name ?? "someone"}`);
-    } else events.push(`unassigned ${task.owner?.name ?? "it"}`);
-  }
-  if ((body.title !== undefined && body.title !== task.title) || (body.comment !== undefined && body.comment !== task.comment) || (body.estimateHours !== undefined && body.estimateHours !== task.estimateHours)) {
-    events.push("edited the task");
-  }
-  await prisma.$transaction(async (tx) => {
-    await tx.task.update({ where: { id: task.id }, data });
-    for (const text of events) await taskEvent(tx, task.id, member.id, text);
-  });
-  if (body.ownerId && body.ownerId !== task.ownerId && body.ownerId !== member.id) {
-    await notify(body.ownerId, {
-      kind: "task",
-      title: `${member.name} gave you a task on ${project.name}`,
-      body: body.title ?? task.title,
-      href: `/projects/${project.slug}?tab=tasks`,
-      actorId: member.id,
+    await prisma.$transaction(async (tx) => {
+      await tx.task.deleteMany({ where: { id: { in: tasks.map((t) => t.id) } } });
+      for (const t of tasks) {
+        await projectLog(tx, { projectId: project.id, actorId: member.id, area: t.inBacklog ? "backlog" : "tasks", text: `deleted ${b(t.title)}`, itemOwnerId: t.ownerId });
+      }
+    });
+  } else {
+    const change: TaskUpdate = {
+      todo: { status: "todo" as const },
+      in_progress: { status: "in_progress" as const },
+      done: { status: "done" as const },
+      backlog: { inBacklog: true },
+      tasks: { inBacklog: false },
+      archive: { archived: true },
+      restore: { archived: false },
+    }[action];
+    await prisma.$transaction(async (tx) => {
+      for (const t of tasks) await applyTaskUpdate(tx, t, change, member);
     });
   }
   res.json(await projectDetail(prisma, project, member.id));
+});
+
+const commentSchema = z.object({ body: z.string().trim().min(1).max(3000) });
+
+/** A comment in the task panel. The person doing the task (and whoever reported it) hears about it. */
+projectsRouter.post("/:slug/tasks/:taskId/comments", async (req, res) => {
+  const { body } = commentSchema.parse(req.body);
+  const member = me(req);
+  const project = await getProject(prisma, req.params.slug);
+  await requireTeamOrAdmin(prisma, project, member);
+  const task = await prisma.task.findFirst({ where: { id: req.params.taskId, projectId: project.id }, select: { id: true, title: true, ownerId: true, reporterId: true, inBacklog: true } });
+  if (!task) throw notFound("Task");
+  await prisma.taskComment.create({ data: { taskId: task.id, authorId: member.id, body } });
+  await projectLog(prisma, { projectId: project.id, actorId: member.id, area: task.inBacklog ? "backlog" : "tasks", text: `commented on ${b(task.title)}` });
+  const to = [task.ownerId, task.reporterId].filter((id): id is string => !!id && id !== member.id);
+  if (to.length) {
+    await notify([...new Set(to)], {
+      kind: "task",
+      title: `${member.name} commented on "${task.title}"`,
+      body: body.slice(0, 200),
+      href: `/projects/${project.slug}?tab=tasks&task=${task.id}`,
+      actorId: member.id,
+    });
+  }
+  res.status(201).json({ ok: true });
 });
 
 /** The person who added a task, the lead or an admin can remove it. */
@@ -422,6 +563,7 @@ projectsRouter.delete("/:slug/tasks/:taskId", async (req, res) => {
   if (!task) throw notFound("Task");
   if (task.reporterId !== member.id) await requireLead(prisma, project, member, "edit_all_tasks");
   await prisma.task.delete({ where: { id: task.id } });
+  await projectLog(prisma, { projectId: project.id, actorId: member.id, area: task.inBacklog ? "backlog" : "tasks", text: `deleted ${b(task.title)}`, itemOwnerId: task.ownerId });
   res.json(await projectDetail(prisma, project, member.id));
 });
 
@@ -438,15 +580,15 @@ const logSchema = z.object({
 }).refine((b) => b.note || b.taskId, { message: "Say what you did, or pick the task", path: ["note"] });
 
 /**
- * One log the whole team can see. The lead approves hours before they earn points;
- * a lead's own hours are approved automatically.
+ * One log the whole team can see. Hours earn points once a teammate approves them: anyone on the team
+ * except the person who logged them (the lead's own hours too).
  */
 projectsRouter.post("/:slug/timelogs", async (req, res) => {
   const body = logSchema.parse(req.body);
   const member = me(req);
   const project = await getProject(prisma, req.params.slug);
   if (project.stage === "stopped") throw conflict(`${project.name} has stopped`);
-  const pm = await requireTeam(prisma, project, member);
+  await requireTeam(prisma, project, member);
   await requirePermission(prisma, member, "log_hours", project);
   if (body.date > new Date().toISOString().slice(0, 10)) throw badRequest("Hours can't be logged in the future");
   const task = body.taskId ? await prisma.task.findFirst({ where: { id: body.taskId, projectId: project.id }, select: { id: true, title: true } }) : null;
@@ -472,20 +614,54 @@ projectsRouter.post("/:slug/timelogs", async (req, res) => {
       skillMultiplier: calc.skillMultiplier,
       tenureMultiplier: calc.tenureMultiplier,
       points: calc.points,
-      status: pm.isLead ? "approved" : "pending",
+      status: "pending",
     },
   });
-  if (!pm.isLead) {
-    await notify(await leadIds(prisma, project.id), {
+  await projectLog(prisma, { projectId: project.id, actorId: member.id, area: "hours", text: `logged ${b(hoursText(body.hours))} on ${b(task?.title ?? body.note)}` });
+  const teammates = (await teamIds(prisma, project.id)).filter((id) => id !== member.id);
+  if (teammates.length) {
+    await notify(teammates, {
       kind: "hours",
       title: `${member.name} logged ${body.hours} h on ${project.name}`,
-      body: `${body.note || task?.title || ""} · waiting for your approval`,
-      href: `/projects/${project.slug}`,
+      body: `${body.note || task?.title || ""} · a teammate needs to approve it`,
+      href: `/projects/${project.slug}?tab=hours`,
       actorId: member.id,
     });
   }
   res.status(201).json(log);
 });
+
+/** Anyone on the team (or an admin) may approve or reject hours, except the person who logged them. */
+async function decideLogs(project: Project, member: Member, ids: string[], approve: boolean) {
+  await requireTeamOrAdmin(prisma, project, member);
+  const logs = await prisma.timeLog.findMany({
+    where: { id: { in: ids }, projectId: project.id },
+    include: { member: { select: { name: true } }, task: { select: { title: true } } },
+  });
+  if (logs.length !== new Set(ids).size) throw notFound("Time log entry");
+  if (logs.some((l) => l.memberId === member.id)) throw badRequest("A teammate has to approve your own hours");
+  const decided = logs.find((l) => l.status !== "pending");
+  if (decided) throw conflict(`Already ${decided.status}`);
+  await prisma.timeLog.updateMany({
+    where: { id: { in: logs.map((l) => l.id) }, status: "pending" },
+    data: { status: approve ? "approved" : "rejected", approvedById: member.id },
+  });
+  for (const log of logs) {
+    await projectLog(prisma, {
+      projectId: project.id,
+      actorId: member.id,
+      area: "hours",
+      text: `${approve ? "approved" : "rejected"} ${b(hoursText(log.hours))} from ${log.member.name} on ${b(log.task?.title ?? log.note)}`,
+    });
+    await notify(log.memberId, {
+      kind: "hours",
+      title: `${member.name} ${approve ? "approved" : "rejected"} your ${log.hours} h on ${project.name}`,
+      body: approve ? `+${log.points} points · ${log.note}` : log.note,
+      href: approve ? "/wallet" : `/projects/${project.slug}?tab=hours`,
+      actorId: member.id,
+    });
+  }
+}
 
 const decisionSchema = z.object({ approve: z.boolean() });
 
@@ -493,23 +669,128 @@ projectsRouter.post("/:slug/timelogs/:logId/decision", async (req, res) => {
   const { approve } = decisionSchema.parse(req.body);
   const member = me(req);
   const project = await getProject(prisma, req.params.slug);
-  await requireLead(prisma, project, member, "approve_hours");
-  const log = await prisma.timeLog.findFirst({ where: { id: req.params.logId, projectId: project.id } });
-  if (!log) throw notFound("Time log entry");
-  if (log.status !== "pending") throw conflict(`Already ${log.status}`);
-  if (log.memberId === member.id) throw badRequest("You can't approve your own hours");
-  await prisma.timeLog.update({
-    where: { id: log.id },
-    data: { status: approve ? "approved" : "rejected", approvedById: member.id },
-  });
-  await notify(log.memberId, {
-    kind: "hours",
-    title: `${member.name} ${approve ? "approved" : "rejected"} your ${log.hours} h on ${project.name}`,
-    body: approve ? `+${log.points} points · ${log.note}` : log.note,
-    href: approve ? "/wallet" : `/projects/${project.slug}`,
-    actorId: member.id,
-  });
+  await decideLogs(project, member, [String(req.params.logId)], approve);
   res.json(await projectDetail(prisma, project, member.id));
+});
+
+const bulkDecisionSchema = z.object({ ids: z.array(z.string().min(1)).min(1).max(200), approve: z.boolean() });
+
+/** Bulk approve or reject from the Hours tab. */
+projectsRouter.post("/:slug/timelogs/decisions", async (req, res) => {
+  const { ids, approve } = bulkDecisionSchema.parse(req.body);
+  const member = me(req);
+  const project = await getProject(prisma, req.params.slug);
+  await decideLogs(project, member, ids, approve);
+  res.json(await projectDetail(prisma, project, member.id));
+});
+
+const archivedHoursSchema = z.object({
+  q: z.string().trim().max(100).default(""),
+  memberId: z.string().max(60).default(""),
+  /** Only hours on or after this day. */
+  from: z.iso.date().optional(),
+});
+
+/** Archive → Hours: approved hours, newest first, one page at a time. */
+projectsRouter.get("/:slug/timelogs", async (req, res) => {
+  const q = archivedHoursSchema.parse(req.query);
+  const pg = pageParams(req.query);
+  const project = await getProject(prisma, req.params.slug);
+  const where: Prisma.TimeLogWhereInput = {
+    projectId: project.id,
+    kind: "hours",
+    status: "approved",
+    ...(q.memberId ? { memberId: q.memberId } : {}),
+    ...(q.from ? { date: { gte: new Date(`${q.from}T00:00:00Z`) } } : {}),
+    ...(q.q
+      ? {
+          OR: [
+            { note: { contains: q.q, mode: "insensitive" } },
+            { task: { title: { contains: q.q, mode: "insensitive" } } },
+            { member: { name: { contains: q.q, mode: "insensitive" } } },
+          ],
+        }
+      : {}),
+  };
+  const [rows, total, sum] = await Promise.all([
+    prisma.timeLog.findMany({
+      where,
+      include: { member: { select: { name: true } }, approvedBy: { select: { name: true } }, task: { select: { id: true, title: true } } },
+      orderBy: [{ date: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+      ...skipTake(pg),
+    }),
+    prisma.timeLog.count({ where }),
+    prisma.timeLog.aggregate({ where, _sum: { hours: true } }),
+  ]);
+  res.json({
+    ...page(
+      rows.map((l) => ({
+        id: l.id,
+        memberId: l.memberId,
+        memberName: l.member.name,
+        date: l.date,
+        hours: l.hours,
+        note: l.note,
+        task: l.task,
+        approvedBy: l.approvedBy?.name ?? null,
+      })),
+      total,
+      pg,
+    ),
+    totalHours: round2(sum._sum.hours ?? 0),
+  });
+});
+
+const logQuery = z.object({
+  q: z.string().trim().max(100).default(""),
+  memberId: z.string().max(60).default(""),
+  area: z.enum(["", "tasks", "backlog", "hours", "team", "experiments", "roadmap", "documents", "feedback", "project"]).default(""),
+  /** Last 7, 30 or 90 days; 0 for all time. */
+  days: z.coerce.number().int().refine((d) => [0, 7, 30, 90].includes(d)).default(7),
+  /** "others": only changes someone made to another person's item. */
+  changes: z.enum(["all", "others"]).default("all"),
+});
+
+/** The Log tab: everything that happened on the startup, newest first, 15 at a time. */
+projectsRouter.get("/:slug/log", async (req, res) => {
+  const q = logQuery.parse(req.query);
+  const pg = pageParams(req.query);
+  const project = await getProject(prisma, req.params.slug);
+  const where: Prisma.ProjectLogWhereInput = {
+    projectId: project.id,
+    ...(q.memberId ? { actorId: q.memberId } : {}),
+    ...(q.area ? { area: q.area } : {}),
+    ...(q.days ? { createdAt: { gte: new Date(Date.now() - q.days * 86_400_000) } } : {}),
+    ...(q.changes === "others" ? { itemOwnerId: { not: null } } : {}),
+    ...(q.q
+      ? { OR: [{ text: { contains: q.q, mode: "insensitive" } }, { actor: { name: { contains: q.q, mode: "insensitive" } } }] }
+      : {}),
+  };
+  const [rows, total, everything] = await Promise.all([
+    prisma.projectLog.findMany({
+      where,
+      include: { actor: { select: { id: true, name: true, avatarUpdatedAt: true } }, itemOwner: { select: { id: true, name: true } } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...skipTake(pg),
+    }),
+    prisma.projectLog.count({ where }),
+    prisma.projectLog.count({ where: { projectId: project.id } }),
+  ]);
+  res.json({
+    ...page(
+      rows.map((r) => ({
+        id: r.id,
+        createdAt: r.createdAt,
+        area: r.area,
+        text: r.text,
+        actor: r.actor && { id: r.actor.id, name: r.actor.name, avatarUrl: avatarUrlOf(r.actor.id, r.actor.avatarUpdatedAt) },
+        itemOwner: r.itemOwner,
+      })),
+      total,
+      pg,
+    ),
+    everything,
+  });
 });
 
 /**
@@ -522,10 +803,18 @@ projectsRouter.post("/:slug/timelogs/:logId/review", async (req, res) => {
   const project = await getProject(prisma, req.params.slug);
   await requireLead(prisma, project, member, "approve_hours");
   if (member.role !== "admin") {
-    const log = await prisma.timeLog.findFirst({ where: { id: req.params.logId, projectId: project.id }, select: { memberId: true } });
-    if (log?.memberId === member.id) throw badRequest("You can't review your own hours");
+    const own = await prisma.timeLog.findFirst({ where: { id: req.params.logId, projectId: project.id }, select: { memberId: true } });
+    if (own?.memberId === member.id) throw badRequest("You can't review your own hours");
   }
   await reviewHours(member, String(req.params.logId), body, project.id);
+  const log = await prisma.timeLog.findFirst({
+    where: { id: req.params.logId, projectId: project.id },
+    include: { member: { select: { name: true } }, task: { select: { title: true } } },
+  });
+  if (log) {
+    const verb = { approve: "approved", question: "questioned", reject: "rejected" }[body.action];
+    await projectLog(prisma, { projectId: project.id, actorId: member.id, area: "hours", text: `${verb} ${b(hoursText(log.hours))} from ${log.member.name} on ${b(log.task?.title ?? log.note)}` });
+  }
   res.json(await projectDetail(prisma, project, member.id));
 });
 
