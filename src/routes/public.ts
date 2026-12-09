@@ -162,8 +162,11 @@ const interestSchema = z.object({
  */
 publicRouter.post("/investor-interest", interestLimiter, async (req, res) => {
   const body = interestSchema.parse(req.body);
-  const project = body.startup ? await prisma.project.findFirst({ where: { slug: body.startup, isPublic: true } }) : null;
-  const what = project ? `in ${project.name}` : "in Stakeforall startups";
+  // "concept:<id>" names a pitch shared on the website; anything else is a public startup's slug.
+  const conceptId = body.startup.startsWith("concept:") ? body.startup.slice("concept:".length) : null;
+  const concept = conceptId ? await prisma.pitch.findFirst({ where: { id: conceptId, status: "open", showOnWebsite: true }, select: { title: true } }) : null;
+  const project = body.startup && !conceptId ? await prisma.project.findFirst({ where: { slug: body.startup, isPublic: true } }) : null;
+  const what = project ? `in ${project.name}` : concept ? `in the concept "${concept.title}"` : "in Stakeforall startups";
   const amount = body.amount ? `€${body.amount.toLocaleString("en-GB")}` : null;
   await notify(await adminIds(prisma), {
     kind: "application",
