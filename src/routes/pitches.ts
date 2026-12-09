@@ -40,6 +40,7 @@ function pitchView(p: PitchRow, viewerId: string, mySkills: string[]) {
     id: p.id,
     title: p.title,
     summary: p.summary,
+    prototypeUrl: p.prototypeUrl,
     needs: p.needs.map((skill) => ({ skill, matchesYou: myFamilies.has(skillFamily(skill)) })),
     pitchedBy: p.pitchedBy,
     status: p.status,
